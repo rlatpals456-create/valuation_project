@@ -1,8 +1,9 @@
 from unittest.mock import patch, MagicMock
 
+import pandas as pd
 import pytest
 
-from yf_client import to_yf_ticker, get_sector_industry, get_market_cap, get_currency, YfDataError, screen_peers
+from yf_client import to_yf_ticker, get_sector_industry, get_market_cap, get_currency, YfDataError, screen_peers, get_financials
 
 
 def test_to_yf_ticker_kospi():
@@ -100,3 +101,67 @@ def test_screen_peers_returns_fewer_when_not_enough_candidates(mock_query_cls, m
     result = screen_peers("Semiconductors", count=5, exclude_ticker="005930.KS")
 
     assert len(result) == 1
+
+
+@patch("yf_client.yf.Ticker")
+def test_get_financials_extracts_current_and_prior_year(mock_ticker_cls):
+    balance_sheet = pd.DataFrame(
+        {
+            pd.Timestamp("2023-12-31"): {
+                "Total Assets": 1000.0,
+                "Total Liabilities Net Minority Interest": 400.0,
+                "Cash And Cash Equivalents": 50.0,
+                "Total Debt": 100.0,
+            },
+            pd.Timestamp("2022-12-31"): {
+                "Total Assets": 900.0,
+                "Total Liabilities Net Minority Interest": 350.0,
+                "Cash And Cash Equivalents": 40.0,
+                "Total Debt": 85.0,
+            },
+        }
+    )
+    income_stmt = pd.DataFrame(
+        {
+            pd.Timestamp("2023-12-31"): {"Operating Income": 60.0},
+            pd.Timestamp("2022-12-31"): {"Operating Income": -5.0},
+        }
+    )
+    cashflow = pd.DataFrame(
+        {
+            pd.Timestamp("2023-12-31"): {"Depreciation And Amortization": 10.0},
+            pd.Timestamp("2022-12-31"): {"Depreciation And Amortization": 9.0},
+        }
+    )
+
+    mock_ticker = MagicMock()
+    mock_ticker.balance_sheet = balance_sheet
+    mock_ticker.income_stmt = income_stmt
+    mock_ticker.cashflow = cashflow
+    mock_ticker_cls.return_value = mock_ticker
+
+    result = get_financials("AAPL")
+
+    assert result["total_assets"] == {"current": 1000.0, "prior": 900.0}
+    assert result["total_liabilities"] == {"current": 400.0, "prior": 350.0}
+    assert result["cash_and_equivalents"] == {"current": 50.0, "prior": 40.0}
+    assert result["total_debt"] == {"current": 100.0, "prior": 85.0}
+    assert result["operating_income"] == {"current": 60.0, "prior": -5.0}
+    assert result["depreciation_amortization"] == {"current": 10.0, "prior": 9.0}
+
+
+@patch("yf_client.yf.Ticker")
+def test_get_financials_missing_row_returns_none(mock_ticker_cls):
+    balance_sheet = pd.DataFrame({pd.Timestamp("2023-12-31"): {"Total Assets": 1000.0}})
+    empty = pd.DataFrame()
+
+    mock_ticker = MagicMock()
+    mock_ticker.balance_sheet = balance_sheet
+    mock_ticker.income_stmt = empty
+    mock_ticker.cashflow = empty
+    mock_ticker_cls.return_value = mock_ticker
+
+    result = get_financials("AAPL")
+
+    assert result["operating_income"] == {"current": None, "prior": None}
+    assert result["depreciation_amortization"] == {"current": None, "prior": None}

@@ -70,3 +70,47 @@ def screen_peers(industry: str, count: int, exclude_ticker: str) -> list[dict]:
         if len(peers) == count:
             break
     return peers
+
+
+def get_financials(ticker: str) -> dict:
+    """Returns standardized financial figures for the current and prior
+    fiscal year from yfinance, in the same shape as
+    dart_client.extract_financials's return value.
+    """
+    t = yf.Ticker(ticker)
+    balance_sheet = t.balance_sheet
+    income_stmt = t.income_stmt
+    cashflow = t.cashflow
+
+    return {
+        "total_assets": _two_year_row(balance_sheet, "Total Assets"),
+        "total_liabilities": _two_year_row(balance_sheet, "Total Liabilities Net Minority Interest"),
+        "cash_and_equivalents": _two_year_row(balance_sheet, "Cash And Cash Equivalents"),
+        "total_debt": _two_year_row(balance_sheet, "Total Debt"),
+        "operating_income": _two_year_row(income_stmt, "Operating Income"),
+        "depreciation_amortization": _two_year_row(cashflow, "Depreciation And Amortization"),
+    }
+
+
+def _two_year_row(df, row_name: str) -> dict:
+    """Extracts the current and prior year value of `row_name` from a
+    yfinance financial statement DataFrame (rows=line items, columns=
+    fiscal year-end dates, most recent first). Returns None for a year
+    when the row or column is missing.
+    """
+    if df is None or df.empty or row_name not in df.index:
+        return {"current": None, "prior": None}
+    row = df.loc[row_name]
+    current = row.iloc[0] if len(row) > 0 else None
+    prior = row.iloc[1] if len(row) > 1 else None
+    return {
+        "current": float(current) if current is not None and not _is_nan(current) else None,
+        "prior": float(prior) if prior is not None and not _is_nan(prior) else None,
+    }
+
+
+def _is_nan(value) -> bool:
+    try:
+        return value != value  # NaN check without importing math/pandas
+    except TypeError:
+        return False
