@@ -4,7 +4,7 @@ from unittest.mock import patch, MagicMock
 
 import pytest
 
-from dart_client import fetch_corp_code_map, get_corp_code, DartApiError
+from dart_client import fetch_corp_code_map, get_corp_code, DartApiError, fetch_account_items, extract_financials
 
 SAMPLE_XML = b"""<?xml version="1.0" encoding="UTF-8"?>
 <result>
@@ -61,3 +61,63 @@ def test_get_corp_code_not_found_raises(mock_get):
 
     with pytest.raises(DartApiError):
         get_corp_code("999999", "dummy-key")
+
+
+def _account(sj_div, account_nm, thstrm, frmtrm):
+    return {
+        "sj_div": sj_div,
+        "account_nm": account_nm,
+        "thstrm_amount": thstrm,
+        "frmtrm_amount": frmtrm,
+    }
+
+
+SAMPLE_ACCOUNTS = [
+    _account("BS", "자산총계", "1000000", "900000"),
+    _account("BS", "부채총계", "400000", "350000"),
+    _account("BS", "현금및현금성자산", "50000", "40000"),
+    _account("BS", "단기차입금", "20000", "15000"),
+    _account("BS", "장기차입금", "80000", "70000"),
+    _account("IS", "영업이익", "60000", "-5000"),
+    _account("CF", "감가상각비", "10000", "9000"),
+]
+
+
+@patch("dart_client.requests.get")
+def test_fetch_account_items_returns_list(mock_get):
+    mock_response = MagicMock()
+    mock_response.json.return_value = {"status": "000", "message": "정상", "list": SAMPLE_ACCOUNTS}
+    mock_response.raise_for_status = MagicMock()
+    mock_get.return_value = mock_response
+
+    result = fetch_account_items("00126380", "dummy-key", "2023")
+
+    assert result == SAMPLE_ACCOUNTS
+
+
+@patch("dart_client.requests.get")
+def test_fetch_account_items_raises_on_error_status(mock_get):
+    mock_response = MagicMock()
+    mock_response.json.return_value = {"status": "013", "message": "조회된 데이터가 없습니다."}
+    mock_response.raise_for_status = MagicMock()
+    mock_get.return_value = mock_response
+
+    with pytest.raises(DartApiError):
+        fetch_account_items("00000000", "dummy-key", "2023")
+
+
+def test_extract_financials_current_and_prior_year():
+    result = extract_financials(SAMPLE_ACCOUNTS)
+
+    assert result["total_assets"] == {"current": 1_000_000.0, "prior": 900_000.0}
+    assert result["total_liabilities"] == {"current": 400_000.0, "prior": 350_000.0}
+    assert result["cash_and_equivalents"] == {"current": 50_000.0, "prior": 40_000.0}
+    assert result["total_debt"] == {"current": 100_000.0, "prior": 85_000.0}
+    assert result["operating_income"] == {"current": 60_000.0, "prior": -5_000.0}
+    assert result["depreciation_amortization"] == {"current": 10_000.0, "prior": 9_000.0}
+
+
+def test_extract_financials_missing_field_returns_none():
+    accounts_without_da = [a for a in SAMPLE_ACCOUNTS if a["account_nm"] != "감가상각비"]
+    result = extract_financials(accounts_without_da)
+    assert result["depreciation_amortization"] == {"current": None, "prior": None}
