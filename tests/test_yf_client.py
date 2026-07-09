@@ -3,7 +3,10 @@ from unittest.mock import patch, MagicMock
 import pandas as pd
 import pytest
 
-from yf_client import to_yf_ticker, get_sector_industry, get_market_cap, get_currency, YfDataError, screen_peers, get_financials
+from yf_client import (
+    to_yf_ticker, get_sector_industry, get_market_cap, get_currency, get_ticker_info,
+    YfDataError, screen_peers, get_financials,
+)
 
 
 def test_to_yf_ticker_kospi():
@@ -70,6 +73,53 @@ def test_get_currency_defaults_to_unknown_when_missing(mock_ticker_cls):
     mock_ticker_cls.return_value = mock_ticker
 
     assert get_currency("UNKNOWN_TICKER") == "UNKNOWN"
+
+
+@patch("yf_client.yf.Ticker")
+def test_get_ticker_info_returns_market_cap_currency_and_name(mock_ticker_cls):
+    mock_ticker = MagicMock()
+    mock_ticker.info = {"marketCap": 3_000_000.0, "currency": "USD", "longName": "Apple Inc."}
+    mock_ticker_cls.return_value = mock_ticker
+
+    result = get_ticker_info("AAPL")
+
+    assert result == {"market_cap": 3_000_000.0, "currency": "USD", "name": "Apple Inc."}
+    mock_ticker_cls.assert_called_once_with("AAPL")
+
+
+@patch("yf_client.yf.Ticker")
+def test_get_ticker_info_raises_when_market_cap_missing(mock_ticker_cls):
+    mock_ticker = MagicMock()
+    mock_ticker.info = {"currency": "USD", "longName": "Apple Inc."}
+    mock_ticker_cls.return_value = mock_ticker
+
+    with pytest.raises(YfDataError):
+        get_ticker_info("AAPL")
+
+
+@patch("yf_client.yf.Ticker")
+def test_get_ticker_info_defaults_currency_to_unknown_when_missing(mock_ticker_cls):
+    mock_ticker = MagicMock()
+    mock_ticker.info = {"marketCap": 100.0, "longName": "Some Corp"}
+    mock_ticker_cls.return_value = mock_ticker
+
+    result = get_ticker_info("SOME")
+
+    assert result["currency"] == "UNKNOWN"
+
+
+@patch("yf_client.yf.Ticker")
+def test_get_ticker_info_falls_back_to_short_name_then_ticker(mock_ticker_cls):
+    mock_ticker = MagicMock()
+    mock_ticker.info = {"marketCap": 100.0, "currency": "KRW", "shortName": "Short Corp"}
+    mock_ticker_cls.return_value = mock_ticker
+
+    result = get_ticker_info("SOME")
+    assert result["name"] == "Short Corp"
+
+    mock_ticker.info = {"marketCap": 100.0, "currency": "KRW"}
+    result = get_ticker_info("SOME")
+    assert result["name"] == "SOME"
 
 
 @patch("yf_client.yf.screen")

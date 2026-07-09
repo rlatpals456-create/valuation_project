@@ -19,6 +19,7 @@ class Peer:
     year_used: str  # "current" or "prior"
     excluded: bool
     exclude_reason: str | None
+    industry: str = ""
 
 
 def compute_ebitda(operating_income: float | None, depreciation_amortization: float | None) -> float | None:
@@ -42,6 +43,7 @@ def build_peer(
     currency: str,
     market_cap: float,
     financials: dict,
+    industry: str = "",
 ) -> Peer:
     """Builds a Peer from raw financial figures (in the shape returned by
     dart_client.extract_financials / yf_client.get_financials), applying the
@@ -102,6 +104,7 @@ def build_peer(
         year_used=year_used,
         excluded=excluded,
         exclude_reason=exclude_reason,
+        industry=industry,
     )
 
 

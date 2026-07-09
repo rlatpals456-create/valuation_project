@@ -63,6 +63,31 @@ def test_get_corp_code_not_found_raises(mock_get):
         get_corp_code("999999", "dummy-key")
 
 
+@patch("dart_client.fetch_corp_code_map")
+def test_get_corp_code_uses_provided_map_without_fetching(mock_fetch_map):
+    corp_code = get_corp_code("005930", "dummy-key", corp_code_map={"005930": "00126380"})
+
+    assert corp_code == "00126380"
+    mock_fetch_map.assert_not_called()
+
+
+@patch("dart_client.fetch_corp_code_map")
+def test_get_corp_code_falls_back_to_fetching_when_map_not_provided(mock_fetch_map):
+    mock_fetch_map.return_value = {"005930": "00126380"}
+
+    corp_code = get_corp_code("005930", "dummy-key")
+
+    assert corp_code == "00126380"
+    mock_fetch_map.assert_called_once_with("dummy-key")
+
+
+@patch("dart_client.fetch_corp_code_map")
+def test_get_corp_code_not_found_in_provided_map_raises(mock_fetch_map):
+    with pytest.raises(DartApiError):
+        get_corp_code("999999", "dummy-key", corp_code_map={"005930": "00126380"})
+    mock_fetch_map.assert_not_called()
+
+
 def _account(sj_div, account_nm, thstrm, frmtrm):
     return {
         "sj_div": sj_div,

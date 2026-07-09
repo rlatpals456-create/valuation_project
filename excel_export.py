@@ -4,7 +4,7 @@ from valuation import Peer, TargetValuation
 
 SUMMARY_HEADERS = ["항목", "값"]
 DETAIL_HEADERS = [
-    "기업명", "티커", "국가", "통화", "시가총액", "총차입금", "현금성자산",
+    "기업명", "티커", "국가", "통화", "업종", "시가총액", "총차입금", "현금성자산",
     "EV", "EBITDA", "EV/EBITDA", "사용연도", "총자산", "총부채", "제외여부", "제외사유",
 ]
 
@@ -39,7 +39,7 @@ def _write_detail_sheet(sheet, peers: list[Peer]) -> None:
     sheet.append(DETAIL_HEADERS)
     for peer in peers:
         sheet.append([
-            peer.name, peer.ticker, peer.country, peer.currency,
+            peer.name, peer.ticker, peer.country, peer.currency, peer.industry,
             peer.market_cap, peer.total_debt, peer.cash, peer.ev, peer.ebitda,
             peer.ev_ebitda, peer.year_used, peer.total_assets,
             peer.total_liabilities, peer.excluded, peer.exclude_reason,

@@ -42,6 +42,26 @@ def test_build_peer_uses_current_year_when_ebitda_positive():
     assert peer.excluded is False
     assert peer.ev == 1000.0 + 100.0 - 50.0
     assert peer.ev_ebitda == peer.ev / 120.0
+    assert peer.industry == ""
+
+
+def test_build_peer_sets_industry_when_provided():
+    peer = build_peer(
+        "AAPL", "Apple", "us", "USD", market_cap=1000.0,
+        financials=_financials(op_income_cur=100.0, da_cur=20.0, op_income_prior=90.0, da_prior=15.0),
+        industry="Consumer Electronics",
+    )
+    assert peer.industry == "Consumer Electronics"
+
+
+def test_peer_industry_defaults_to_empty_string_when_not_passed():
+    peer = Peer(
+        ticker="T", name="T", country="kr", currency="KRW", market_cap=0.0,
+        total_debt=0.0, cash=0.0, total_assets=None, total_liabilities=None,
+        ebitda=100.0, ev=0.0, ev_ebitda=10.0, year_used="current",
+        excluded=False, exclude_reason=None,
+    )
+    assert peer.industry == ""
 
 
 def test_build_peer_falls_back_to_prior_year_when_current_ebitda_negative():

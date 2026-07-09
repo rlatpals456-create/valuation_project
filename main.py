@@ -3,9 +3,11 @@ import sys
 from datetime import date
 
 from config import load_dart_api_key, ConfigError
-from dart_client import get_corp_code, fetch_account_items, extract_financials, DartApiError
+from dart_client import (
+    get_corp_code, fetch_account_items, extract_financials, fetch_corp_code_map, DartApiError,
+)
 from yf_client import (
-    to_yf_ticker, get_sector_industry, get_market_cap, get_currency, screen_peers,
+    to_yf_ticker, get_sector_industry, get_ticker_info, screen_peers,
     get_financials, YfDataError,
 )
 from valuation import build_peer, value_target, Peer
@@ -26,32 +28,47 @@ def is_korean_ticker(ticker: str) -> bool:
     return ticker.endswith(".KS") or ticker.endswith(".KQ")
 
 
-def build_peer_from_ticker(ticker: str, country: str, api_key: str) -> Peer:
-    market_cap = get_market_cap(ticker)
-    currency = get_currency(ticker)
+def build_peer_from_ticker(
+    ticker: str,
+    country: str,
+    api_key: str,
+    corp_code_map: dict[str, str],
+    industry: str = "",
+) -> Peer:
+    info = get_ticker_info(ticker)
     if is_korean_ticker(ticker):
         stock_code = ticker.split(".")[0]
-        corp_code = get_corp_code(stock_code, api_key)
+        corp_code = get_corp_code(stock_code, api_key, corp_code_map)
         accounts = fetch_account_items(corp_code, api_key, MOST_RECENT_FISCAL_YEAR)
         financials = extract_financials(accounts)
     else:
         financials = get_financials(ticker)
-    return build_peer(ticker, ticker, country, currency, market_cap, financials)
+    return build_peer(
+        ticker, info["name"], country, info["currency"], info["market_cap"], financials,
+        industry=industry,
+    )
 
 
 def run(argv: list[str]) -> str:
     args = parse_args(argv)
     api_key = load_dart_api_key()
+    corp_code_map = fetch_corp_code_map(api_key)
 
     target_ticker = to_yf_ticker(args.target)
     sector_industry = get_sector_industry(target_ticker)
-    corp_code = get_corp_code(args.target, api_key)
+    corp_code = get_corp_code(args.target, api_key, corp_code_map)
     target_accounts = fetch_account_items(corp_code, api_key, MOST_RECENT_FISCAL_YEAR)
     target_financials = extract_financials(target_accounts)
+    target_info = get_ticker_info(target_ticker)
     target_peer = build_peer(
-        target_ticker, args.target, "kr", "KRW",
-        get_market_cap(target_ticker), target_financials,
+        target_ticker, target_info["name"], "kr", "KRW",
+        target_info["market_cap"], target_financials,
+        industry=sector_industry["industry"],
     )
+    if target_peer.ebitda is None:
+        raise ValueError(
+            f"{args.target}: 목표기업의 EBITDA를 계산할 수 없습니다 (영업이익 데이터 없음)"
+        )
 
     peer_candidates = screen_peers(
         sector_industry["industry"], count=args.peer_count, exclude_ticker=target_ticker,
@@ -62,7 +79,21 @@ def run(argv: list[str]) -> str:
             f"{len(peer_candidates)}개만 조회됨",
             file=sys.stderr,
         )
-    peers = [build_peer_from_ticker(p["ticker"], p["country"], api_key) for p in peer_candidates]
+    peers = []
+    for candidate in peer_candidates:
+        ticker = candidate["ticker"]
+        try:
+            peer = build_peer_from_ticker(
+                ticker, candidate["country"], api_key, corp_code_map,
+                industry=sector_industry["industry"],
+            )
+        except (DartApiError, YfDataError, ValueError, TypeError) as exc:
+            print(
+                f"경고: {ticker} 동종기업 데이터 조회 실패, 건너뜀: {exc}",
+                file=sys.stderr,
+            )
+            continue
+        peers.append(peer)
 
     valuation = value_target(
         corp_name=args.target,

@@ -45,6 +45,23 @@ def get_currency(ticker: str) -> str:
     return info.get("currency") or "UNKNOWN"
 
 
+def get_ticker_info(ticker: str) -> dict:
+    """Returns {"market_cap": float, "currency": str, "name": str} for the
+    given ticker, fetching yfinance's `.info` payload only once.
+
+    Raises YfDataError if market cap is unavailable. Currency defaults to
+    "UNKNOWN" and name falls back to the ticker symbol itself when yfinance
+    has no long/short name for it.
+    """
+    info = yf.Ticker(ticker).info
+    market_cap = info.get("marketCap")
+    if market_cap is None:
+        raise YfDataError(f"No market cap available for ticker {ticker}")
+    currency = info.get("currency") or "UNKNOWN"
+    name = info.get("longName") or info.get("shortName") or ticker
+    return {"market_cap": float(market_cap), "currency": currency, "name": name}
+
+
 def screen_peers(industry: str, count: int, exclude_ticker: str) -> list[dict]:
     """Screens for the top `count` companies by market cap within `industry`,
     excluding `exclude_ticker` (the target company itself).

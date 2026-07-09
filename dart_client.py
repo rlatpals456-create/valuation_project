@@ -35,13 +35,18 @@ def fetch_corp_code_map(api_key: str) -> dict[str, str]:
     return stock_code_to_corp_code
 
 
-def get_corp_code(stock_code: str, api_key: str) -> str:
+def get_corp_code(stock_code: str, api_key: str, corp_code_map: dict[str, str] | None = None) -> str:
     """Returns the DART corp_code for a given 6-digit stock code.
+
+    If `corp_code_map` is provided, it is used directly instead of downloading
+    a fresh copy of DART's corp code archive. Pass the map once per run (see
+    fetch_corp_code_map) to avoid re-downloading it for every lookup.
 
     Raises DartApiError if the stock code is not found in DART's listing.
     """
-    corp_map = fetch_corp_code_map(api_key)
-    corp_code = corp_map.get(stock_code)
+    if corp_code_map is None:
+        corp_code_map = fetch_corp_code_map(api_key)
+    corp_code = corp_code_map.get(stock_code)
     if corp_code is None:
         raise DartApiError(f"Stock code {stock_code} not found in DART corp code list")
     return corp_code
