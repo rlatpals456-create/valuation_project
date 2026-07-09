@@ -103,3 +103,55 @@ def build_peer(
         excluded=excluded,
         exclude_reason=exclude_reason,
     )
+
+
+@dataclass
+class TargetValuation:
+    corp_name: str
+    ticker: str
+    industry: str
+    peer_count_used: int
+    average_ev_ebitda: float
+    target_ebitda: float
+    implied_ev: float
+    target_net_debt: float
+    implied_equity_value: float
+
+
+def average_ev_ebitda(peers: list[Peer]) -> float:
+    """Arithmetic mean of ev_ebitda across non-excluded peers.
+
+    Raises ValueError if no valid peers remain.
+    """
+    valid = [p.ev_ebitda for p in peers if not p.excluded and p.ev_ebitda is not None]
+    if not valid:
+        raise ValueError("No valid peers with a computable EV/EBITDA multiple")
+    return sum(valid) / len(valid)
+
+
+def value_target(
+    corp_name: str,
+    ticker: str,
+    industry: str,
+    peers: list[Peer],
+    target_ebitda: float,
+    target_total_debt: float,
+    target_cash: float,
+) -> TargetValuation:
+    avg_multiple = average_ev_ebitda(peers)
+    implied_ev = avg_multiple * target_ebitda
+    target_net_debt = target_total_debt - target_cash
+    implied_equity_value = implied_ev - target_net_debt
+    peer_count_used = sum(1 for p in peers if not p.excluded)
+
+    return TargetValuation(
+        corp_name=corp_name,
+        ticker=ticker,
+        industry=industry,
+        peer_count_used=peer_count_used,
+        average_ev_ebitda=avg_multiple,
+        target_ebitda=target_ebitda,
+        implied_ev=implied_ev,
+        target_net_debt=target_net_debt,
+        implied_equity_value=implied_equity_value,
+    )

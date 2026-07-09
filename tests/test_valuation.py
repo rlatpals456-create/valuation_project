@@ -103,3 +103,41 @@ def test_build_peer_no_warning_when_da_present(capsys):
     )
     captured = capsys.readouterr()
     assert captured.err == ""
+
+
+import pytest
+
+from valuation import Peer, average_ev_ebitda, value_target
+
+
+def _peer(ev_ebitda, excluded=False):
+    return Peer(
+        ticker="T", name="T", country="kr", currency="KRW", market_cap=0.0,
+        total_debt=0.0, cash=0.0, total_assets=None, total_liabilities=None,
+        ebitda=100.0, ev=0.0, ev_ebitda=ev_ebitda, year_used="current",
+        excluded=excluded, exclude_reason="reason" if excluded else None,
+    )
+
+
+def test_average_ev_ebitda_ignores_excluded_peers():
+    peers = [_peer(10.0), _peer(20.0), _peer(None, excluded=True)]
+    assert average_ev_ebitda(peers) == 15.0
+
+
+def test_average_ev_ebitda_raises_when_no_valid_peers():
+    peers = [_peer(None, excluded=True)]
+    with pytest.raises(ValueError):
+        average_ev_ebitda(peers)
+
+
+def test_value_target_computes_implied_equity_value():
+    peers = [_peer(10.0), _peer(20.0)]
+    result = value_target(
+        corp_name="Test Corp", ticker="005930", industry="Semiconductors",
+        peers=peers, target_ebitda=1000.0, target_total_debt=500.0, target_cash=200.0,
+    )
+    assert result.average_ev_ebitda == 15.0
+    assert result.implied_ev == 15000.0
+    assert result.target_net_debt == 300.0
+    assert result.implied_equity_value == 14700.0
+    assert result.peer_count_used == 2
