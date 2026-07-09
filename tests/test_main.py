@@ -1,7 +1,12 @@
 from unittest.mock import patch, MagicMock
 
+import pytest
+
+from config import ConfigError
+from dart_client import DartApiError
+from yf_client import YfDataError
 from valuation import Peer
-from main import run, build_peer_from_ticker
+from main import main, run, build_peer_from_ticker
 
 SAMPLE_FINANCIALS = {
     "total_assets": {"current": 1000.0, "prior": 900.0},
@@ -129,3 +134,27 @@ def test_run_warns_when_fewer_than_two_valid_peers(
 
     captured = capsys.readouterr()
     assert "유효한 동종기업이 1개뿐" in captured.err
+
+
+@pytest.mark.parametrize(
+    "exception_cls,message",
+    [
+        (ConfigError, "DART API 키가 설정되지 않았습니다"),
+        (DartApiError, "DART API 호출 실패"),
+        (YfDataError, "yfinance 데이터 조회 실패"),
+        (ValueError, "잘못된 값"),
+    ],
+)
+@patch("main.run")
+def test_main_exits_with_code_1_on_known_exceptions(
+    mock_run, exception_cls, message, capsys,
+):
+    mock_run.side_effect = exception_cls(message)
+
+    with patch("main.sys.argv", ["main.py", "--target", "005930"]):
+        with pytest.raises(SystemExit) as exc_info:
+            main()
+
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert f"오류: {message}" in captured.err
