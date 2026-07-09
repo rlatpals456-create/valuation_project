@@ -1,12 +1,16 @@
 from valuation import compute_ebitda, compute_ev, build_peer
 
 
-def _financials(op_income_cur, da_cur, op_income_prior, da_prior, total_debt=100.0, cash=50.0, assets=1000.0, liabilities=400.0):
+def _financials(op_income_cur, da_cur, op_income_prior, da_prior, total_debt=100.0, cash=50.0, assets=1000.0, liabilities=400.0, prior_total_debt=None, prior_cash=None):
+    if prior_total_debt is None:
+        prior_total_debt = total_debt
+    if prior_cash is None:
+        prior_cash = cash
     return {
         "operating_income": {"current": op_income_cur, "prior": op_income_prior},
         "depreciation_amortization": {"current": da_cur, "prior": da_prior},
-        "total_debt": {"current": total_debt, "prior": total_debt},
-        "cash_and_equivalents": {"current": cash, "prior": cash},
+        "total_debt": {"current": total_debt, "prior": prior_total_debt},
+        "cash_and_equivalents": {"current": cash, "prior": prior_cash},
         "total_assets": {"current": assets, "prior": assets},
         "total_liabilities": {"current": liabilities, "prior": liabilities},
     }
@@ -48,6 +52,28 @@ def test_build_peer_falls_back_to_prior_year_when_current_ebitda_negative():
     assert peer.year_used == "prior"
     assert peer.ebitda == 50.0
     assert peer.excluded is False
+
+
+def test_build_peer_uses_current_year_debt_and_cash_even_when_ebitda_falls_back_to_prior():
+    # This test verifies that EV is always computed from current-year debt/cash,
+    # even when EBITDA falls back to prior year due to negative current EBITDA.
+    # We use deliberately different current vs prior values to catch any regression
+    # that might accidentally use prior-year debt/cash with the fallback.
+    peer = build_peer(
+        "TEST", "Test Corp", "kr", "KRW", market_cap=500.0,
+        financials=_financials(
+            op_income_cur=-30.0, da_cur=5.0,      # Negative current EBITDA triggers fallback
+            op_income_prior=40.0, da_prior=10.0,  # Positive prior EBITDA allows fallback
+            total_debt=100.0, cash=50.0,          # Current year debt/cash
+            prior_total_debt=999.0, prior_cash=999.0  # Very different prior values
+        ),
+    )
+    assert peer.year_used == "prior"
+    assert peer.ebitda == 50.0  # Uses prior-year EBITDA (40 + 10)
+    assert peer.excluded is False
+    # EV must use current-year debt/cash: 500 + 100 - 50 = 550
+    # If a regression used prior-year debt/cash, it would be: 500 + 999 - 999 = 500
+    assert peer.ev == 550.0
 
 
 def test_build_peer_excluded_when_both_years_negative():
