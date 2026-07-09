@@ -165,3 +165,37 @@ def test_get_financials_missing_row_returns_none(mock_ticker_cls):
 
     assert result["operating_income"] == {"current": None, "prior": None}
     assert result["depreciation_amortization"] == {"current": None, "prior": None}
+
+
+@patch("yf_client.yf.Ticker")
+def test_get_financials_nan_cell_returns_none(mock_ticker_cls):
+    balance_sheet = pd.DataFrame(
+        {
+            pd.Timestamp("2023-12-31"): {
+                "Total Assets": 1000.0,
+                "Total Liabilities Net Minority Interest": 400.0,
+                "Cash And Cash Equivalents": 50.0,
+            },
+            pd.Timestamp("2022-12-31"): {
+                "Total Assets": float("nan"),  # NaN value for prior year
+                "Total Liabilities Net Minority Interest": 350.0,
+                "Cash And Cash Equivalents": 40.0,
+            },
+        }
+    )
+    income_stmt = pd.DataFrame()
+    cashflow = pd.DataFrame()
+
+    mock_ticker = MagicMock()
+    mock_ticker.balance_sheet = balance_sheet
+    mock_ticker.income_stmt = income_stmt
+    mock_ticker.cashflow = cashflow
+    mock_ticker_cls.return_value = mock_ticker
+
+    result = get_financials("AAPL")
+
+    # NaN cell should resolve to None
+    assert result["total_assets"] == {"current": 1000.0, "prior": None}
+    # Non-NaN cells should resolve normally
+    assert result["total_liabilities"] == {"current": 400.0, "prior": 350.0}
+    assert result["cash_and_equivalents"] == {"current": 50.0, "prior": 40.0}
