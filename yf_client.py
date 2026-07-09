@@ -43,3 +43,30 @@ def get_currency(ticker: str) -> str:
     ticker, or "UNKNOWN" if yfinance has no currency info for it."""
     info = yf.Ticker(ticker).info
     return info.get("currency") or "UNKNOWN"
+
+
+def screen_peers(industry: str, count: int, exclude_ticker: str) -> list[dict]:
+    """Screens for the top `count` companies by market cap within `industry`,
+    excluding `exclude_ticker` (the target company itself).
+
+    Returns a list of dicts: {"ticker": str, "market_cap": float, "country": str}
+    ordered by market cap descending. May return fewer than `count` items if
+    the screener has fewer matches.
+    """
+    query = yf.EquityQuery("eq", ["industry", industry])
+    response = yf.screen(query, sortField="intradaymarketcap", sortAsc=False, size=count + 1)
+    quotes = response.get("quotes", [])
+
+    peers = []
+    for quote in quotes:
+        ticker = quote.get("symbol")
+        if not ticker or ticker == exclude_ticker:
+            continue
+        peers.append({
+            "ticker": ticker,
+            "market_cap": float(quote.get("marketCap", 0)),
+            "country": quote.get("region", "UNKNOWN"),
+        })
+        if len(peers) == count:
+            break
+    return peers
