@@ -128,17 +128,17 @@ def test_screen_peers_excludes_target_and_limits_count(mock_query_cls, mock_scre
     mock_query_cls.return_value = "mock-query"
     mock_screen.return_value = {
         "quotes": [
-            {"symbol": "005930.KS", "marketCap": 500, "region": "kr"},
-            {"symbol": "AAPL", "marketCap": 3000, "region": "us"},
-            {"symbol": "TSM", "marketCap": 600, "region": "tw"},
+            {"symbol": "005930.KS", "marketCap": 500, "market": "kr_market", "longName": "Samsung Electronics Co., Ltd."},
+            {"symbol": "AAPL", "marketCap": 3000, "market": "us_market", "longName": "Apple Inc."},
+            {"symbol": "TSM", "marketCap": 600, "market": "tw_market", "longName": "Taiwan Semiconductor Manufacturing Company Limited"},
         ]
     }
 
     result = screen_peers("Semiconductors", count=2, exclude_ticker="005930.KS")
 
     assert result == [
-        {"ticker": "AAPL", "market_cap": 3000.0, "country": "us"},
-        {"ticker": "TSM", "market_cap": 600.0, "country": "tw"},
+        {"ticker": "AAPL", "market_cap": 3000.0, "country": "US"},
+        {"ticker": "TSM", "market_cap": 600.0, "country": "TW"},
     ]
 
 
@@ -146,11 +146,65 @@ def test_screen_peers_excludes_target_and_limits_count(mock_query_cls, mock_scre
 @patch("yf_client.yf.EquityQuery")
 def test_screen_peers_returns_fewer_when_not_enough_candidates(mock_query_cls, mock_screen):
     mock_query_cls.return_value = "mock-query"
-    mock_screen.return_value = {"quotes": [{"symbol": "AAPL", "marketCap": 3000, "region": "us"}]}
+    mock_screen.return_value = {
+        "quotes": [{"symbol": "AAPL", "marketCap": 3000, "market": "us_market", "longName": "Apple Inc."}]
+    }
 
     result = screen_peers("Semiconductors", count=5, exclude_ticker="005930.KS")
 
     assert len(result) == 1
+
+
+@patch("yf_client.yf.screen")
+@patch("yf_client.yf.EquityQuery")
+def test_screen_peers_country_defaults_to_unknown_when_market_missing(mock_query_cls, mock_screen):
+    mock_query_cls.return_value = "mock-query"
+    mock_screen.return_value = {
+        "quotes": [{"symbol": "AAPL", "marketCap": 3000, "longName": "Apple Inc."}]
+    }
+
+    result = screen_peers("Semiconductors", count=1, exclude_ticker="005930.KS")
+
+    assert result == [{"ticker": "AAPL", "market_cap": 3000.0, "country": "UNKNOWN"}]
+
+
+@patch("yf_client.yf.screen")
+@patch("yf_client.yf.EquityQuery")
+def test_screen_peers_dedupes_same_company_across_cross_listed_tickers(mock_query_cls, mock_screen):
+    mock_query_cls.return_value = "mock-query"
+    mock_screen.return_value = {
+        "quotes": [
+            {"symbol": "AAPL", "marketCap": 3000, "market": "us_market", "longName": "Apple Inc."},
+            {"symbol": "AAPL.MX", "marketCap": 2900, "market": "mx_market", "longName": "Apple Inc."},
+            {"symbol": "005930.KS", "marketCap": 500, "market": "kr_market", "longName": "Samsung Electronics Co., Ltd."},
+            {"symbol": "005935.KS", "marketCap": 480, "market": "kr_market", "longName": "Samsung Electronics Co., Ltd."},
+        ]
+    }
+
+    result = screen_peers("Semiconductors", count=5, exclude_ticker="NONE.KS")
+
+    assert result == [
+        {"ticker": "AAPL", "market_cap": 3000.0, "country": "US"},
+        {"ticker": "005930.KS", "market_cap": 500.0, "country": "KR"},
+    ]
+
+
+@patch("yf_client.yf.screen")
+@patch("yf_client.yf.EquityQuery")
+def test_screen_peers_dedup_falls_back_to_short_name_then_symbol(mock_query_cls, mock_screen):
+    mock_query_cls.return_value = "mock-query"
+    mock_screen.return_value = {
+        "quotes": [
+            {"symbol": "AAA", "marketCap": 100, "market": "us_market", "shortName": "Some Corp"},
+            {"symbol": "AAA.MX", "marketCap": 90, "market": "mx_market", "shortName": "Some Corp"},
+            {"symbol": "BBB", "marketCap": 80, "market": "us_market"},
+            {"symbol": "CCC", "marketCap": 70, "market": "us_market"},
+        ]
+    }
+
+    result = screen_peers("Semiconductors", count=5, exclude_ticker="NONE.KS")
+
+    assert [p["ticker"] for p in result] == ["AAA", "BBB", "CCC"]
 
 
 @patch("yf_client.yf.Ticker")

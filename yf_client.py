@@ -62,27 +62,59 @@ def get_ticker_info(ticker: str) -> dict:
     return {"market_cap": float(market_cap), "currency": currency, "name": name}
 
 
+def _country_from_market(market: str | None) -> str:
+    """Extracts a country code from yfinance's screener "market" field
+    (e.g. "kr_market" -> "KR"). The screener's "region" field is NOT usable
+    for this: it always echoes back the request's own default region
+    parameter ("US"), not the equity's actual country. Returns "UNKNOWN" if
+    market is missing or doesn't match the expected "<code>_market" shape.
+    """
+    if not market or not market.endswith("_market"):
+        return "UNKNOWN"
+    code = market[: -len("_market")]
+    return code.upper() if code else "UNKNOWN"
+
+
+def _company_dedup_key(quote: dict) -> str:
+    """Returns a key identifying the underlying company for a screener quote,
+    so cross-listed tickers of the same company (different exchanges,
+    preferred vs common shares) can be deduplicated. Falls back to the
+    ticker symbol when no company name is available, so unnamed quotes are
+    never merged with each other.
+    """
+    name = quote.get("longName") or quote.get("shortName")
+    return name if name else quote.get("symbol", "")
+
+
 def screen_peers(industry: str, count: int, exclude_ticker: str) -> list[dict]:
-    """Screens for the top `count` companies by market cap within `industry`,
-    excluding `exclude_ticker` (the target company itself).
+    """Screens for the top `count` distinct companies by market cap within
+    `industry`, excluding `exclude_ticker` (the target company itself) and
+    deduplicating multiple listings of the same company (cross-listed
+    tickers, preferred vs common shares) down to their highest-market-cap
+    listing.
 
     Returns a list of dicts: {"ticker": str, "market_cap": float, "country": str}
     ordered by market cap descending. May return fewer than `count` items if
-    the screener has fewer matches.
+    the screener has fewer distinct-company matches.
     """
     query = yf.EquityQuery("eq", ["industry", industry])
     response = yf.screen(query, sortField="intradaymarketcap", sortAsc=False, size=count + 1)
     quotes = response.get("quotes", [])
 
     peers = []
+    seen_companies = set()
     for quote in quotes:
         ticker = quote.get("symbol")
         if not ticker or ticker == exclude_ticker:
             continue
+        company_key = _company_dedup_key(quote)
+        if company_key in seen_companies:
+            continue
+        seen_companies.add(company_key)
         peers.append({
             "ticker": ticker,
             "market_cap": float(quote.get("marketCap", 0)),
-            "country": quote.get("region", "UNKNOWN"),
+            "country": _country_from_market(quote.get("market")),
         })
         if len(peers) == count:
             break
