@@ -152,7 +152,7 @@ def test_screen_peers_excludes_target_and_limits_count(mock_query_cls, mock_scre
         ]
     }
 
-    result = screen_peers("Semiconductors", count=2, exclude_ticker="005930.KS")
+    result = screen_peers("Technology", count=2, exclude_ticker="005930.KS")
 
     assert result == [
         {"ticker": "AAPL", "market_cap": 3000.0, "country": "US"},
@@ -223,6 +223,17 @@ def test_screen_peers_dedup_falls_back_to_short_name_then_symbol(mock_query_cls,
     result = screen_peers("Semiconductors", count=5, exclude_ticker="NONE.KS")
 
     assert [p["ticker"] for p in result] == ["AAA", "BBB", "CCC"]
+
+
+@patch("yf_client.yf.screen")
+@patch("yf_client.yf.EquityQuery")
+def test_screen_peers_queries_by_sector_not_industry(mock_query_cls, mock_screen):
+    mock_query_cls.return_value = "mock-query"
+    mock_screen.return_value = {"quotes": []}
+
+    screen_peers("Technology", count=5, exclude_ticker="NONE.KS")
+
+    mock_query_cls.assert_called_once_with("eq", ["sector", "Technology"])
 
 
 @patch("yf_client.yf.Ticker")

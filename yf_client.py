@@ -93,18 +93,20 @@ def _company_dedup_key(quote: dict) -> str:
     return name if name else quote.get("symbol", "")
 
 
-def screen_peers(industry: str, count: int, exclude_ticker: str) -> list[dict]:
+def screen_peers(sector: str, count: int, exclude_ticker: str) -> list[dict]:
     """Screens for the top `count` distinct companies by market cap within
-    `industry`, excluding `exclude_ticker` (the target company itself) and
-    deduplicating multiple listings of the same company (cross-listed
-    tickers, preferred vs common shares) down to their highest-market-cap
-    listing.
+    `sector` (a broad yfinance sector such as "Technology" — broader than
+    the narrower `industry` classification, which can incorrectly split a
+    company's true competitors into a different industry bucket), excluding
+    `exclude_ticker` (the target company itself) and deduplicating multiple
+    listings of the same company (cross-listed tickers, preferred vs common
+    shares) down to their highest-market-cap listing.
 
     Returns a list of dicts: {"ticker": str, "market_cap": float, "country": str}
     ordered by market cap descending. May return fewer than `count` items if
     the screener has fewer distinct-company matches.
     """
-    query = yf.EquityQuery("eq", ["industry", industry])
+    query = yf.EquityQuery("eq", ["sector", sector])
     response = yf.screen(query, sortField="intradaymarketcap", sortAsc=False, size=count + 1)
     quotes = response.get("quotes", [])
 
