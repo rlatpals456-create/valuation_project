@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 
 from yf_client import (
-    to_yf_ticker, get_sector_industry, get_market_cap, get_currency, get_ticker_info,
+    to_yf_ticker, get_sector_industry, get_market_cap, get_currency, get_business_summary, get_ticker_info,
     YfDataError, screen_peers, get_financials,
 )
 
@@ -73,6 +73,24 @@ def test_get_currency_defaults_to_unknown_when_missing(mock_ticker_cls):
     mock_ticker_cls.return_value = mock_ticker
 
     assert get_currency("UNKNOWN_TICKER") == "UNKNOWN"
+
+
+@patch("yf_client.yf.Ticker")
+def test_get_business_summary_returns_value(mock_ticker_cls):
+    mock_ticker = MagicMock()
+    mock_ticker.info = {"longBusinessSummary": "Apple designs and sells consumer electronics."}
+    mock_ticker_cls.return_value = mock_ticker
+
+    assert get_business_summary("AAPL") == "Apple designs and sells consumer electronics."
+
+
+@patch("yf_client.yf.Ticker")
+def test_get_business_summary_defaults_to_empty_string_when_missing(mock_ticker_cls):
+    mock_ticker = MagicMock()
+    mock_ticker.info = {}
+    mock_ticker_cls.return_value = mock_ticker
+
+    assert get_business_summary("UNKNOWN") == ""
 
 
 @patch("yf_client.yf.Ticker")

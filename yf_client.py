@@ -45,6 +45,13 @@ def get_currency(ticker: str) -> str:
     return info.get("currency") or "UNKNOWN"
 
 
+def get_business_summary(ticker: str) -> str:
+    """Returns the yfinance "longBusinessSummary" for the given ticker, or ""
+    if unavailable."""
+    info = yf.Ticker(ticker).info
+    return info.get("longBusinessSummary") or ""
+
+
 def get_ticker_info(ticker: str) -> dict:
     """Returns {"market_cap": float, "currency": str, "name": str} for the
     given ticker, fetching yfinance's `.info` payload only once.
