@@ -161,3 +161,44 @@ def test_value_target_computes_implied_equity_value():
     assert result.target_net_debt == 300.0
     assert result.implied_equity_value == 14700.0
     assert result.peer_count_used == 2
+
+
+def test_build_peer_excludes_peer_when_market_cap_currency_differs_from_financials():
+    peer = build_peer(
+        "AAPLCO.CL", "Apple Inc.", "co", "COP", market_cap=1.6e16,
+        financials=_financials(op_income_cur=100.0, da_cur=20.0, op_income_prior=90.0, da_prior=15.0),
+        financial_currency="USD",
+    )
+    assert peer.excluded is True
+    assert peer.ev_ebitda is None
+    assert "COP" in peer.exclude_reason and "USD" in peer.exclude_reason
+
+
+def test_build_peer_keeps_peer_when_market_cap_and_financials_share_currency():
+    peer = build_peer(
+        "6758.T", "Sony Group Corporation", "jp", "JPY", market_cap=1000.0,
+        financials=_financials(op_income_cur=100.0, da_cur=20.0, op_income_prior=90.0, da_prior=15.0),
+        financial_currency="JPY",
+    )
+    assert peer.excluded is False
+    assert peer.ev_ebitda == peer.ev / 120.0
+
+
+def test_build_peer_excludes_peer_when_financial_currency_unverifiable():
+    peer = build_peer(
+        "SOME", "Some Corp", "us", "USD", market_cap=1000.0,
+        financials=_financials(op_income_cur=100.0, da_cur=20.0, op_income_prior=90.0, da_prior=15.0),
+        financial_currency="UNKNOWN",
+    )
+    assert peer.excluded is True
+    assert peer.ev_ebitda is None
+
+
+def test_build_peer_currency_mismatch_reason_takes_precedence_over_ebitda_loss():
+    peer = build_peer(
+        "AAPLCO.CL", "Apple Inc.", "co", "COP", market_cap=1.6e16,
+        financials=_financials(op_income_cur=-100.0, da_cur=20.0, op_income_prior=-90.0, da_prior=15.0),
+        financial_currency="USD",
+    )
+    assert peer.excluded is True
+    assert "통화 불일치" in peer.exclude_reason

@@ -8,7 +8,7 @@ from dart_client import (
 )
 from yf_client import (
     to_yf_ticker, get_sector_industry, get_ticker_info, screen_peers,
-    get_financials, YfDataError,
+    get_financials, get_depreciation_amortization, YfDataError,
 )
 from valuation import build_peer, value_target, Peer
 from excel_export import export_to_excel
@@ -28,6 +28,47 @@ def is_korean_ticker(ticker: str) -> bool:
     return ticker.endswith(".KS") or ticker.endswith(".KQ")
 
 
+def fetch_korean_financials(
+    ticker: str, api_key: str, corp_code_map: dict[str, str]
+) -> dict:
+    """Fetches a Korean company's financials from DART, backfilling D&A from
+    yfinance when DART's filing doesn't break it out."""
+    stock_code = ticker.split(".")[0]
+    corp_code = get_corp_code(stock_code, api_key, corp_code_map)
+    accounts = fetch_account_items(corp_code, api_key, MOST_RECENT_FISCAL_YEAR)
+    financials = extract_financials(accounts)
+    _backfill_depreciation_amortization(financials, ticker)
+    return financials
+
+
+def _backfill_depreciation_amortization(financials: dict, ticker: str) -> None:
+    """Fills in missing D&A from yfinance's cash flow statement, in place.
+
+    Filers such as Samsung Electronics report D&A only inside the footnotes,
+    aggregating it into a single 조정 line in the statements DART serves. Left
+    unfilled, EBITDA silently degrades to operating income alone, which for a
+    capital-intensive manufacturer understates it roughly twofold.
+    """
+    da = financials["depreciation_amortization"]
+    if da["current"] is not None:
+        return
+    try:
+        fallback = get_depreciation_amortization(ticker, MOST_RECENT_FISCAL_YEAR)
+    except Exception as exc:  # optional enrichment: never fail the run over it
+        print(f"경고: {ticker} yfinance 감가상각비 조회 실패: {exc}", file=sys.stderr)
+        return
+    filled = [year for year in ("current", "prior")
+              if da[year] is None and fallback[year] is not None]
+    for year in filled:
+        da[year] = fallback[year]
+    if filled:
+        print(
+            f"참고: {ticker} {'/'.join(filled)}년도 감가상각비를 DART 대신 "
+            "yfinance 현금흐름표에서 보완",
+            file=sys.stderr,
+        )
+
+
 def build_peer_from_ticker(
     ticker: str,
     country: str,
@@ -37,15 +78,14 @@ def build_peer_from_ticker(
 ) -> Peer:
     info = get_ticker_info(ticker)
     if is_korean_ticker(ticker):
-        stock_code = ticker.split(".")[0]
-        corp_code = get_corp_code(stock_code, api_key, corp_code_map)
-        accounts = fetch_account_items(corp_code, api_key, MOST_RECENT_FISCAL_YEAR)
-        financials = extract_financials(accounts)
+        financials = fetch_korean_financials(ticker, api_key, corp_code_map)
+        financial_currency = "KRW"  # DART reports in KRW by construction
     else:
         financials = get_financials(ticker)
+        financial_currency = info["financial_currency"]
     return build_peer(
         ticker, info["name"], country, info["currency"], info["market_cap"], financials,
-        industry=industry,
+        industry=industry, financial_currency=financial_currency,
     )
 
 
@@ -56,14 +96,12 @@ def run(argv: list[str]) -> str:
 
     target_ticker = to_yf_ticker(args.target)
     sector_industry = get_sector_industry(target_ticker)
-    corp_code = get_corp_code(args.target, api_key, corp_code_map)
-    target_accounts = fetch_account_items(corp_code, api_key, MOST_RECENT_FISCAL_YEAR)
-    target_financials = extract_financials(target_accounts)
+    target_financials = fetch_korean_financials(target_ticker, api_key, corp_code_map)
     target_info = get_ticker_info(target_ticker)
     target_peer = build_peer(
         target_ticker, target_info["name"], "kr", "KRW",
         target_info["market_cap"], target_financials,
-        industry=sector_industry["industry"],
+        industry=sector_industry["industry"], financial_currency="KRW",
     )
     if target_peer.ebitda is None:
         raise ValueError(

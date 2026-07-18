@@ -1,3 +1,4 @@
+from copy import deepcopy
 from unittest.mock import patch, MagicMock
 
 import pytest
@@ -17,7 +18,9 @@ SAMPLE_FINANCIALS = {
     "depreciation_amortization": {"current": 10.0, "prior": 9.0},
 }
 
-SAMPLE_TICKER_INFO = {"market_cap": 3000.0, "currency": "USD", "name": "Apple Inc."}
+SAMPLE_TICKER_INFO = {
+    "market_cap": 3000.0, "currency": "USD", "financial_currency": "USD", "name": "Apple Inc.",
+}
 
 
 def _sample_peer(ticker="AAPL"):
@@ -65,6 +68,123 @@ def test_build_peer_from_ticker_uses_yfinance_for_foreign_ticker(
     assert peer.currency == "USD"
     assert peer.name == "Apple Inc."
     assert peer.industry == "Technology"
+    assert peer.excluded is False
+
+
+@patch("main.get_ticker_info", return_value={
+    "market_cap": 1.6e16, "currency": "COP", "financial_currency": "USD", "name": "Apple Inc.",
+})
+@patch("main.get_financials", return_value=SAMPLE_FINANCIALS)
+@patch("main.get_corp_code")
+def test_build_peer_from_ticker_excludes_cross_listing_with_mismatched_currency(
+    mock_corp_code, mock_yf_financials, mock_ticker_info,
+):
+    peer = build_peer_from_ticker("AAPLCO.CL", "co", "dummy-key", {}, industry="Consumer Electronics")
+
+    assert peer.excluded is True
+    assert peer.ev_ebitda is None
+
+
+@patch("main.get_ticker_info", return_value={
+    "market_cap": 3000.0, "currency": "KRW", "financial_currency": "UNKNOWN",
+    "name": "LG Electronics Inc.",
+})
+@patch("main.get_financials")
+@patch("main.get_corp_code", return_value="00401731")
+@patch("main.fetch_account_items", return_value=[])
+@patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
+def test_build_peer_from_ticker_treats_dart_financials_as_krw(
+    mock_extract, mock_fetch, mock_corp_code, mock_yf_financials, mock_ticker_info,
+):
+    """DART statements are KRW by construction, so a sparse yfinance
+    financialCurrency must not exclude an otherwise valid Korean peer."""
+    peer = build_peer_from_ticker("066570.KS", "kr", "dummy-key", {}, industry="Consumer Electronics")
+
+    assert peer.excluded is False
+    assert peer.ev_ebitda is not None
+
+
+DART_FINANCIALS_WITHOUT_DA = {
+    **SAMPLE_FINANCIALS,
+    "depreciation_amortization": {"current": None, "prior": None},
+}
+
+
+@patch("main.get_depreciation_amortization", return_value={"current": 30.0, "prior": 25.0})
+@patch("main.get_ticker_info", return_value={
+    "market_cap": 3000.0, "currency": "KRW", "financial_currency": "KRW", "name": "Samsung",
+})
+@patch("main.get_corp_code", return_value="00126380")
+@patch("main.fetch_account_items", return_value=[])
+@patch("main.extract_financials", side_effect=lambda *_: deepcopy(DART_FINANCIALS_WITHOUT_DA))
+def test_build_peer_from_ticker_backfills_missing_da_from_yfinance(
+    mock_extract, mock_fetch, mock_corp_code, mock_ticker_info, mock_da,
+):
+    """DART's statements aggregate D&A into a lump 조정 line for some filers,
+    so EBITDA would silently collapse to operating income without a backfill."""
+    peer = build_peer_from_ticker("005930.KS", "kr", "dummy-key", {}, industry="Semiconductors")
+
+    mock_da.assert_called_once()
+    assert peer.ebitda == 60.0 + 30.0
+
+
+@patch("main.get_depreciation_amortization")
+@patch("main.get_ticker_info", return_value={
+    "market_cap": 3000.0, "currency": "KRW", "financial_currency": "KRW", "name": "Samsung",
+})
+@patch("main.get_corp_code", return_value="00126380")
+@patch("main.fetch_account_items", return_value=[])
+@patch("main.extract_financials", return_value=dict(SAMPLE_FINANCIALS))
+def test_build_peer_from_ticker_prefers_dart_da_over_yfinance(
+    mock_extract, mock_fetch, mock_corp_code, mock_ticker_info, mock_da,
+):
+    peer = build_peer_from_ticker("005930.KS", "kr", "dummy-key", {}, industry="Semiconductors")
+
+    mock_da.assert_not_called()
+    assert peer.ebitda == 60.0 + 10.0
+
+
+@patch("main.get_depreciation_amortization", side_effect=YfDataError("no cashflow"))
+@patch("main.get_ticker_info", return_value={
+    "market_cap": 3000.0, "currency": "KRW", "financial_currency": "KRW", "name": "Samsung",
+})
+@patch("main.get_corp_code", return_value="00126380")
+@patch("main.fetch_account_items", return_value=[])
+@patch("main.extract_financials", side_effect=lambda *_: deepcopy(DART_FINANCIALS_WITHOUT_DA))
+def test_build_peer_from_ticker_survives_yfinance_da_failure(
+    mock_extract, mock_fetch, mock_corp_code, mock_ticker_info, mock_da,
+):
+    """A backfill failure must degrade to the operating-income approximation,
+    not drop an otherwise valid peer."""
+    peer = build_peer_from_ticker("005930.KS", "kr", "dummy-key", {}, industry="Semiconductors")
+
+    assert peer.ebitda == 60.0
+    assert peer.excluded is False
+
+
+@patch("main.export_to_excel")
+@patch("main.build_peer_from_ticker")
+@patch("main.screen_peers", return_value=[{"ticker": "AAPL", "market_cap": 3000.0, "country": "us"}])
+@patch("main.get_depreciation_amortization", return_value={"current": 30.0, "prior": 25.0})
+@patch("main.fetch_account_items", return_value=[])
+@patch("main.extract_financials", side_effect=lambda *_: deepcopy(DART_FINANCIALS_WITHOUT_DA))
+@patch("main.get_corp_code", return_value="00126380")
+@patch("main.get_ticker_info", return_value={
+    "market_cap": 500_000.0, "currency": "KRW", "financial_currency": "KRW", "name": "Samsung",
+})
+@patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
+@patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
+@patch("main.load_dart_api_key", return_value="dummy-key")
+def test_run_backfills_target_da_from_yfinance(
+    mock_key, mock_map, mock_sector, mock_ticker_info, mock_corp_code, mock_extract,
+    mock_fetch, mock_da, mock_screen, mock_build_peer, mock_export,
+):
+    mock_build_peer.return_value = _sample_peer()
+
+    run(["--target", "005930", "--peer-count", "1", "--output", "out.xlsx"])
+
+    valuation = mock_export.call_args[0][0]
+    assert valuation.target_ebitda == 60.0 + 30.0
 
 
 @patch("main.export_to_excel")

@@ -5,8 +5,59 @@ import pytest
 
 from yf_client import (
     to_yf_ticker, get_sector_industry, get_market_cap, get_currency, get_ticker_info,
-    YfDataError, screen_peers, get_financials,
+    YfDataError, screen_peers, get_financials, get_depreciation_amortization,
 )
+
+
+def _cashflow_df(rows: dict, years: list[int]):
+    return pd.DataFrame(rows, index=[pd.Timestamp(f"{y}-12-31") for y in years]).T
+
+
+@patch("yf_client.yf.Ticker")
+def test_get_depreciation_amortization_selects_columns_by_fiscal_year(mock_ticker_cls):
+    mock_ticker = MagicMock()
+    mock_ticker.cashflow = _cashflow_df(
+        {"Depreciation And Amortization": [46.9, 40.1, 38.0]}, [2025, 2024, 2023],
+    )
+    mock_ticker_cls.return_value = mock_ticker
+
+    result = get_depreciation_amortization("005930.KS", "2025")
+
+    assert result == {"current": 46.9, "prior": 40.1}
+
+
+@patch("yf_client.yf.Ticker")
+def test_get_depreciation_amortization_matches_year_not_column_position(mock_ticker_cls):
+    """The requested fiscal year may not be yfinance's most recent column."""
+    mock_ticker = MagicMock()
+    mock_ticker.cashflow = _cashflow_df(
+        {"Depreciation And Amortization": [50.0, 46.9, 40.1]}, [2026, 2025, 2024],
+    )
+    mock_ticker_cls.return_value = mock_ticker
+
+    result = get_depreciation_amortization("005930.KS", "2025")
+
+    assert result == {"current": 46.9, "prior": 40.1}
+
+
+@patch("yf_client.yf.Ticker")
+def test_get_depreciation_amortization_returns_none_when_year_absent(mock_ticker_cls):
+    mock_ticker = MagicMock()
+    mock_ticker.cashflow = _cashflow_df(
+        {"Depreciation And Amortization": [38.0]}, [2023],
+    )
+    mock_ticker_cls.return_value = mock_ticker
+
+    assert get_depreciation_amortization("005930.KS", "2025") == {"current": None, "prior": None}
+
+
+@patch("yf_client.yf.Ticker")
+def test_get_depreciation_amortization_returns_none_when_row_missing(mock_ticker_cls):
+    mock_ticker = MagicMock()
+    mock_ticker.cashflow = _cashflow_df({"Free Cash Flow": [1.0]}, [2025])
+    mock_ticker_cls.return_value = mock_ticker
+
+    assert get_depreciation_amortization("005930.KS", "2025") == {"current": None, "prior": None}
 
 
 def test_to_yf_ticker_kospi():
@@ -78,13 +129,45 @@ def test_get_currency_defaults_to_unknown_when_missing(mock_ticker_cls):
 @patch("yf_client.yf.Ticker")
 def test_get_ticker_info_returns_market_cap_currency_and_name(mock_ticker_cls):
     mock_ticker = MagicMock()
-    mock_ticker.info = {"marketCap": 3_000_000.0, "currency": "USD", "longName": "Apple Inc."}
+    mock_ticker.info = {
+        "marketCap": 3_000_000.0, "currency": "USD", "financialCurrency": "USD",
+        "longName": "Apple Inc.",
+    }
     mock_ticker_cls.return_value = mock_ticker
 
     result = get_ticker_info("AAPL")
 
-    assert result == {"market_cap": 3_000_000.0, "currency": "USD", "name": "Apple Inc."}
+    assert result == {
+        "market_cap": 3_000_000.0, "currency": "USD", "financial_currency": "USD",
+        "name": "Apple Inc.",
+    }
     mock_ticker_cls.assert_called_once_with("AAPL")
+
+
+@patch("yf_client.yf.Ticker")
+def test_get_ticker_info_reports_financial_currency_of_cross_listing(mock_ticker_cls):
+    mock_ticker = MagicMock()
+    mock_ticker.info = {
+        "marketCap": 1.6e16, "currency": "COP", "financialCurrency": "USD",
+        "longName": "Apple Inc.",
+    }
+    mock_ticker_cls.return_value = mock_ticker
+
+    result = get_ticker_info("AAPLCO.CL")
+
+    assert result["currency"] == "COP"
+    assert result["financial_currency"] == "USD"
+
+
+@patch("yf_client.yf.Ticker")
+def test_get_ticker_info_defaults_financial_currency_to_unknown_when_missing(mock_ticker_cls):
+    mock_ticker = MagicMock()
+    mock_ticker.info = {"marketCap": 100.0, "currency": "KRW", "longName": "Some Corp"}
+    mock_ticker_cls.return_value = mock_ticker
+
+    result = get_ticker_info("SOME")
+
+    assert result["financial_currency"] == "UNKNOWN"
 
 
 @patch("yf_client.yf.Ticker")

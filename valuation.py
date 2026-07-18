@@ -44,6 +44,7 @@ def build_peer(
     market_cap: float,
     financials: dict,
     industry: str = "",
+    financial_currency: str | None = None,
 ) -> Peer:
     """Builds a Peer from raw financial figures (in the shape returned by
     dart_client.extract_financials / yf_client.get_financials), applying the
@@ -51,6 +52,13 @@ def build_peer(
       - if current-year EBITDA < 0, use prior-year EBITDA instead
       - if prior-year EBITDA is also < 0 or unavailable, exclude the peer
     EV is always computed from current-year total_debt/cash.
+
+    `financial_currency` is the currency `financials` is denominated in. When
+    it differs from `currency` (the currency market_cap is quoted in) the peer
+    is excluded: EV would add figures in two currencies, so the resulting
+    multiple is arithmetically meaningless. Pass "UNKNOWN" when the reporting
+    currency can't be determined — unverifiable peers are excluded too, rather
+    than silently skewing the peer average. Passing None skips the check.
     """
     total_debt = financials["total_debt"]["current"] or 0.0
     cash = financials["cash_and_equivalents"]["current"] or 0.0
@@ -84,6 +92,12 @@ def build_peer(
             f"경고: {ticker} {year_used}년도 감가상각비 데이터 없음, "
             "영업이익만으로 EBITDA 근사",
             file=sys.stderr,
+        )
+
+    if financial_currency is not None and financial_currency != currency:
+        excluded = True
+        exclude_reason = (
+            f"통화 불일치: 시가총액 {currency} vs 재무제표 {financial_currency}"
         )
 
     ev_ebitda = None if (excluded or ebitda is None or ebitda == 0) else ev / ebitda
