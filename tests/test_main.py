@@ -585,3 +585,39 @@ def test_main_exits_with_code_1_on_known_exceptions(
     assert exc_info.value.code == 1
     captured = capsys.readouterr()
     assert f"오류: {message}" in captured.err
+
+
+@patch("main.export_to_excel")
+@patch("main.build_peer_from_ticker")
+@patch("main.screen_peers")
+@patch("main.rank_by_similarity", side_effect=_passthrough_rank)
+@patch("main.get_business_summary", return_value="some business summary")
+@patch("main.fetch_account_items", return_value=[])
+@patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
+@patch("main.get_corp_code", return_value="00126380")
+@patch("main.get_ticker_info", return_value={"market_cap": 500_000.0, "currency": "KRW", "name": "Samsung Electronics"})
+@patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
+@patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
+@patch("main.load_dart_api_key", return_value="dummy-key")
+def test_run_warns_on_stderr_when_peer_multiples_are_too_dispersed(
+    mock_key, mock_map, mock_sector, mock_ticker_info, mock_corp_code, mock_extract,
+    mock_fetch, mock_business_summary, mock_rank, mock_screen, mock_build_peer, mock_export, capsys,
+):
+    """The dispersion warning must reach someone who never opens the workbook."""
+    def _peer_with_multiple(ticker, multiple):
+        peer = _sample_peer(ticker)
+        peer.ev_ebitda = multiple
+        return peer
+
+    mock_screen.return_value = [
+        {"ticker": t, "market_cap": 100.0, "country": "us"}
+        for t in ("A", "B", "C", "D")
+    ]
+    mock_build_peer.side_effect = [
+        _peer_with_multiple("A", 10.0), _peer_with_multiple("B", 12.0),
+        _peer_with_multiple("C", 80.0), _peer_with_multiple("D", 130.0),
+    ]
+
+    run(["--target", "005930", "--peer-count", "4", "--output", "out.xlsx"])
+
+    assert "동종기업 배수 분산이 큽니다" in capsys.readouterr().err

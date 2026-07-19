@@ -1,3 +1,4 @@
+import statistics
 import sys
 from dataclasses import dataclass
 
@@ -122,6 +123,12 @@ def build_peer(
     )
 
 
+# Above this, the middle half of the peer multiples already spans more than
+# half the median — the peers disagree too much for a single multiple to mean
+# anything, and the valuation must be read as a range instead of a number.
+HIGH_DISPERSION = 0.5
+
+
 @dataclass
 class TargetValuation:
     corp_name: str
@@ -129,21 +136,61 @@ class TargetValuation:
     industry: str
     peer_count_used: int
     average_ev_ebitda: float
+    median_ev_ebitda: float
+    q1_ev_ebitda: float
+    q3_ev_ebitda: float
+    dispersion: float
+    dispersion_is_high: bool
     target_ebitda: float
     implied_ev: float
     target_net_debt: float
     implied_equity_value: float
+    implied_equity_value_low: float
+    implied_equity_value_high: float
+
+
+def _valid_multiples(peers: list[Peer]) -> list[float]:
+    valid = [p.ev_ebitda for p in peers if not p.excluded and p.ev_ebitda is not None]
+    if not valid:
+        raise ValueError("No valid peers with a computable EV/EBITDA multiple")
+    return valid
 
 
 def average_ev_ebitda(peers: list[Peer]) -> float:
     """Arithmetic mean of ev_ebitda across non-excluded peers.
 
+    Reported for reference only. The mean is not used to value the target: a
+    single high-growth peer pulls it far above the rest, and peer multiples in
+    a sector routinely span an order of magnitude.
+
     Raises ValueError if no valid peers remain.
     """
-    valid = [p.ev_ebitda for p in peers if not p.excluded and p.ev_ebitda is not None]
-    if not valid:
-        raise ValueError("No valid peers with a computable EV/EBITDA multiple")
+    valid = _valid_multiples(peers)
     return sum(valid) / len(valid)
+
+
+def multiple_stats(peers: list[Peer]) -> dict:
+    """Summarizes the non-excluded peers' EV/EBITDA multiples as
+    {"count", "mean", "median", "q1", "q3"}.
+
+    The median is the representative multiple because the distribution is
+    right-skewed: within one correctly-identified sector, a foundry, a memory
+    maker and an equipment supplier are priced on different growth and capital
+    intensity, so the mean tracks whichever peer is most richly valued rather
+    than the centre of the set.
+
+    With a single valid peer there are no quartiles, so its own multiple
+    stands in for all three.
+
+    Raises ValueError if no valid peers remain.
+    """
+    valid = sorted(_valid_multiples(peers))
+    mean = sum(valid) / len(valid)
+    if len(valid) == 1:
+        only = valid[0]
+        return {"count": 1, "mean": mean, "median": only, "q1": only, "q3": only}
+    q1, median, q3 = statistics.quantiles(valid, n=4, method="inclusive")
+    return {"count": len(valid), "mean": mean, "median": median, "q1": q1, "q3": q3}
 
 
 def value_target(
@@ -155,20 +202,26 @@ def value_target(
     target_total_debt: float,
     target_cash: float,
 ) -> TargetValuation:
-    avg_multiple = average_ev_ebitda(peers)
-    implied_ev = avg_multiple * target_ebitda
+    stats = multiple_stats(peers)
     target_net_debt = target_total_debt - target_cash
-    implied_equity_value = implied_ev - target_net_debt
-    peer_count_used = sum(1 for p in peers if not p.excluded)
+    implied_ev = stats["median"] * target_ebitda
+    dispersion = (stats["q3"] - stats["q1"]) / stats["median"] if stats["median"] else 0.0
 
     return TargetValuation(
         corp_name=corp_name,
         ticker=ticker,
         industry=industry,
-        peer_count_used=peer_count_used,
-        average_ev_ebitda=avg_multiple,
+        peer_count_used=sum(1 for p in peers if not p.excluded),
+        average_ev_ebitda=stats["mean"],
+        median_ev_ebitda=stats["median"],
+        q1_ev_ebitda=stats["q1"],
+        q3_ev_ebitda=stats["q3"],
+        dispersion=dispersion,
+        dispersion_is_high=dispersion > HIGH_DISPERSION,
         target_ebitda=target_ebitda,
         implied_ev=implied_ev,
         target_net_debt=target_net_debt,
-        implied_equity_value=implied_equity_value,
+        implied_equity_value=implied_ev - target_net_debt,
+        implied_equity_value_low=stats["q1"] * target_ebitda - target_net_debt,
+        implied_equity_value_high=stats["q3"] * target_ebitda - target_net_debt,
     )

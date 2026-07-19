@@ -174,6 +174,15 @@ def run(argv: list[str]) -> str:
         target_total_debt=target_financials["total_debt"]["current"] or 0.0,
         target_cash=target_financials["cash_and_equivalents"]["current"] or 0.0,
     )
+    if valuation.dispersion_is_high:
+        print(
+            f"경고: 동종기업 배수 분산이 큽니다 "
+            f"(사분위 범위 / 중앙값 = {valuation.dispersion:.2f}). "
+            f"중앙값 {valuation.median_ev_ebitda:.2f}배 기준 추정치보다 "
+            f"가치 범위 {valuation.implied_equity_value_low:,.0f} ~ "
+            f"{valuation.implied_equity_value_high:,.0f}를 근거로 판단하십시오",
+            file=sys.stderr,
+        )
     if valuation.peer_count_used < 2:
         print(
             f"경고: 유효한 동종기업이 {valuation.peer_count_used}개뿐이라 "
