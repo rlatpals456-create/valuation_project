@@ -106,25 +106,78 @@ def _company_dedup_key(quote: dict) -> str:
     return name if name else quote.get("symbol", "")
 
 
-def screen_peers(sector: str, count: int, exclude_ticker: str) -> list[dict]:
-    """Screens for the top `count` distinct companies by market cap within
-    `sector` (a broad yfinance sector such as "Technology" — broader than
-    the narrower `industry` classification, which can incorrectly split a
-    company's true competitors into a different industry bucket), excluding
-    `exclude_ticker` (the target company itself) and deduplicating multiple
-    listings of the same company (cross-listed tickers, preferred vs common
-    shares) down to their highest-market-cap listing.
+PEER_REGIONS = ("us", "kr", "jp", "tw", "cn", "nl", "in")
 
-    Returns a list of dicts: {"ticker": str, "market_cap": float, "country": str}
-    ordered by market cap descending. May return fewer than `count` items if
-    the screener has fewer distinct-company matches.
+
+def _is_currency_consistent(quote: dict) -> bool:
+    """True when a listing's quote currency matches the currency its issuer
+    reports financials in.
+
+    Cross-listings fail this: a CEDEAR on Buenos Aires quotes in ARS while
+    Intel still reports in USD, so its market cap and its financials cannot be
+    combined into an EV. Such listings are excluded during valuation anyway —
+    dropping them at screen time stops them from crowding the primary listing
+    out of the candidate pool.
     """
-    query = yf.EquityQuery("eq", ["sector", sector])
+    currency = quote.get("currency")
+    return bool(currency) and currency == quote.get("financialCurrency")
+
+
+def _screen_region(sector: str, region: str, count: int) -> list[dict]:
+    """Returns the currency-consistent quotes for `sector` in a single
+    `region`, highest market cap first."""
+    query = yf.EquityQuery("and", [
+        yf.EquityQuery("eq", ["sector", sector]),
+        yf.EquityQuery("eq", ["region", region]),
+    ])
     response = yf.screen(query, sortField="intradaymarketcap", sortAsc=False, size=count + 1)
-    quotes = response.get("quotes", [])
+    return [q for q in response.get("quotes", []) if _is_currency_consistent(q)]
+
+
+def _interleave(groups: list[list[dict]]) -> list[dict]:
+    """Flattens per-region quote lists round-robin, so the pool reflects every
+    market rather than being filled by whichever one is listed first."""
+    merged = []
+    for rank in range(max((len(g) for g in groups), default=0)):
+        for group in groups:
+            if rank < len(group):
+                merged.append(group[rank])
+    return merged
+
+
+def screen_peers(
+    sector: str, count: int, exclude_ticker: str, regions: tuple[str, ...] = PEER_REGIONS,
+) -> list[dict]:
+    """Screens each region in `regions` for the largest companies in `sector`
+    (a broad yfinance sector such as "Technology" — broader than the narrower
+    `industry` classification, which can incorrectly split a company's true
+    competitors into a different industry bucket) and merges them into a
+    single candidate pool of up to `count` companies.
+
+    Screening per region rather than globally is what makes the ranking
+    meaningful: the screener sorts on raw market cap without normalizing
+    currency, so one global query returns whichever markets quote in the
+    largest numbers — Samsung's 1,674,473,665,200,128 KRW outranks NVIDIA's
+    4,912,260,841,472 USD, burying every US company thousands of rows deep.
+    Within a region the quotes share a currency, so the ordering holds.
+
+    `exclude_ticker` (the target company itself) is dropped, as are listings
+    whose quote and reporting currencies disagree, and multiple listings of
+    the same company (cross-listed tickers, preferred vs common shares) are
+    deduplicated down to their highest-market-cap listing.
+
+    Returns a list of dicts: {"ticker": str, "market_cap": float, "country": str}.
+    May return fewer than `count` items if the screener has fewer matches.
+    """
+    quotes = _interleave([_screen_region(sector, region, count) for region in regions])
 
     peers = []
-    seen_companies = set()
+    # Seeded with the target's own company so its other listings — notably a
+    # Korean preferred share, which carries the same company name as the
+    # common share — can't come back as a peer and be valued against itself.
+    seen_companies = {
+        _company_dedup_key(q) for q in quotes if q.get("symbol") == exclude_ticker
+    }
     for quote in quotes:
         ticker = quote.get("symbol")
         if not ticker or ticker == exclude_ticker:
