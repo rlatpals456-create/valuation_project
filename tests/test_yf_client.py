@@ -4,8 +4,8 @@ import pandas as pd
 import pytest
 
 from yf_client import (
-    to_yf_ticker, get_sector_industry, get_market_cap, get_currency, get_ticker_info,
-    YfDataError, screen_peers, get_financials, get_depreciation_amortization,
+    to_yf_ticker, get_sector_industry, get_market_cap, get_currency, get_business_summary,
+    get_ticker_info, YfDataError, screen_peers, get_financials, get_depreciation_amortization,
 )
 
 
@@ -127,6 +127,24 @@ def test_get_currency_defaults_to_unknown_when_missing(mock_ticker_cls):
 
 
 @patch("yf_client.yf.Ticker")
+def test_get_business_summary_returns_value(mock_ticker_cls):
+    mock_ticker = MagicMock()
+    mock_ticker.info = {"longBusinessSummary": "Apple designs and sells consumer electronics."}
+    mock_ticker_cls.return_value = mock_ticker
+
+    assert get_business_summary("AAPL") == "Apple designs and sells consumer electronics."
+
+
+@patch("yf_client.yf.Ticker")
+def test_get_business_summary_defaults_to_empty_string_when_missing(mock_ticker_cls):
+    mock_ticker = MagicMock()
+    mock_ticker.info = {}
+    mock_ticker_cls.return_value = mock_ticker
+
+    assert get_business_summary("UNKNOWN") == ""
+
+
+@patch("yf_client.yf.Ticker")
 def test_get_ticker_info_returns_market_cap_currency_and_name(mock_ticker_cls):
     mock_ticker = MagicMock()
     mock_ticker.info = {
@@ -217,7 +235,7 @@ def test_screen_peers_excludes_target_and_limits_count(mock_query_cls, mock_scre
         ]
     }
 
-    result = screen_peers("Semiconductors", count=2, exclude_ticker="005930.KS")
+    result = screen_peers("Technology", count=2, exclude_ticker="005930.KS")
 
     assert result == [
         {"ticker": "AAPL", "market_cap": 3000.0, "country": "US"},
@@ -288,6 +306,17 @@ def test_screen_peers_dedup_falls_back_to_short_name_then_symbol(mock_query_cls,
     result = screen_peers("Semiconductors", count=5, exclude_ticker="NONE.KS")
 
     assert [p["ticker"] for p in result] == ["AAA", "BBB", "CCC"]
+
+
+@patch("yf_client.yf.screen")
+@patch("yf_client.yf.EquityQuery")
+def test_screen_peers_queries_by_sector_not_industry(mock_query_cls, mock_screen):
+    mock_query_cls.return_value = "mock-query"
+    mock_screen.return_value = {"quotes": []}
+
+    screen_peers("Technology", count=5, exclude_ticker="NONE.KS")
+
+    mock_query_cls.assert_called_once_with("eq", ["sector", "Technology"])
 
 
 @patch("yf_client.yf.Ticker")
