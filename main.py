@@ -7,13 +7,15 @@ from dart_client import (
     get_corp_code, fetch_account_items, extract_financials, fetch_corp_code_map, DartApiError,
 )
 from yf_client import (
-    to_yf_ticker, get_sector_industry, get_ticker_info, screen_peers,
+    to_yf_ticker, get_sector_industry, get_ticker_info, get_business_summary, screen_peers,
     get_financials, get_depreciation_amortization, YfDataError,
 )
+from peer_similarity import rank_by_similarity
 from valuation import build_peer, value_target, Peer
 from excel_export import export_to_excel
 
 MOST_RECENT_FISCAL_YEAR = str(date.today().year - 1)
+BROAD_POOL_SIZE = 60
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -69,6 +71,25 @@ def _backfill_depreciation_amortization(financials: dict, ticker: str) -> None:
         )
 
 
+def _gather_candidate_summaries(candidates: list[dict]) -> list[dict]:
+    """Fetches each candidate's business summary and attaches it as a
+    "summary" key. Candidates with no summary available are dropped, with a
+    stderr warning naming the ticker — one undescribed candidate must never
+    sink the whole run.
+    """
+    with_summary = []
+    for candidate in candidates:
+        summary = get_business_summary(candidate["ticker"])
+        if not summary:
+            print(
+                f"경고: {candidate['ticker']} 사업설명 없음, 유사도 비교에서 제외",
+                file=sys.stderr,
+            )
+            continue
+        with_summary.append({**candidate, "summary": summary})
+    return with_summary
+
+
 def build_peer_from_ticker(
     ticker: str,
     country: str,
@@ -108,8 +129,19 @@ def run(argv: list[str]) -> str:
             f"{args.target}: 목표기업의 EBITDA를 계산할 수 없습니다 (영업이익 데이터 없음)"
         )
 
-    peer_candidates = screen_peers(
-        sector_industry["industry"], count=args.peer_count, exclude_ticker=target_ticker,
+    target_summary = get_business_summary(target_ticker)
+    if not target_summary:
+        raise ValueError(
+            f"{args.target}: 목표기업의 사업설명을 가져올 수 없어 "
+            "유사도 기반 동종기업 선별이 불가능합니다"
+        )
+
+    raw_candidates = screen_peers(
+        sector_industry["sector"], count=BROAD_POOL_SIZE, exclude_ticker=target_ticker,
+    )
+    candidates_with_summary = _gather_candidate_summaries(raw_candidates)
+    peer_candidates = rank_by_similarity(
+        target_summary, candidates_with_summary, count=args.peer_count,
     )
     if len(peer_candidates) < args.peer_count:
         print(
