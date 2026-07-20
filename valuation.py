@@ -21,6 +21,10 @@ class Peer:
     excluded: bool
     exclude_reason: str | None
     industry: str = ""
+    # Kept for financial-profile ranking, which compares peers on growth and
+    # capital intensity rather than on the multiple they already produce.
+    ebitda_prior: float | None = None
+    da: float | None = None
 
 
 def compute_ebitda(operating_income: float | None, depreciation_amortization: float | None) -> float | None:
@@ -68,6 +72,7 @@ def build_peer(
     current_da = financials["depreciation_amortization"]["current"]
     prior_da = financials["depreciation_amortization"]["prior"]
     current_ebitda = compute_ebitda(financials["operating_income"]["current"], current_da)
+    prior_ebitda_reported = compute_ebitda(financials["operating_income"]["prior"], prior_da)
 
     year_used = "current"
     ebitda = current_ebitda
@@ -76,7 +81,7 @@ def build_peer(
     da_used = current_da
 
     if ebitda is None or ebitda < 0:
-        prior_ebitda = compute_ebitda(financials["operating_income"]["prior"], prior_da)
+        prior_ebitda = prior_ebitda_reported
         if prior_ebitda is None or prior_ebitda < 0:
             excluded = True
             exclude_reason = "2개년 연속 EBITDA 적자"
@@ -120,6 +125,8 @@ def build_peer(
         excluded=excluded,
         exclude_reason=exclude_reason,
         industry=industry,
+        ebitda_prior=prior_ebitda_reported,
+        da=da_used,
     )
 
 

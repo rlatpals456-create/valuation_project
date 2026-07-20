@@ -7,7 +7,9 @@ from config import ConfigError
 from dart_client import DartApiError
 from yf_client import YfDataError
 from valuation import Peer
-from main import main, run, build_peer_from_ticker, _gather_candidate_summaries
+from main import (
+    main, run, build_peer_from_ticker, _gather_candidate_summaries, SHORTLIST_MULTIPLE,
+)
 
 SAMPLE_FINANCIALS = {
     "total_assets": {"current": 1000.0, "prior": 900.0},
@@ -567,7 +569,7 @@ def test_run_screens_by_sector_then_ranks_candidate_pool_by_similarity(
         "Technology", count=60, exclude_ticker="005930.KS",
         exclude_company="Samsung Electronics",
     )
-    mock_rank.assert_called_once_with("target summary", ranked, count=1)
+    mock_rank.assert_called_once_with("target summary", ranked, count=SHORTLIST_MULTIPLE)
 
 
 @pytest.mark.parametrize(
@@ -628,3 +630,36 @@ def test_run_warns_on_stderr_when_peer_multiples_are_too_dispersed(
     run(["--target", "005930", "--peer-count", "4", "--output", "out.xlsx"])
 
     assert "동종기업 배수 분산이 큽니다" in capsys.readouterr().err
+
+
+@patch("main.export_to_excel")
+@patch("main.build_peer_from_ticker")
+@patch("main.screen_peers")
+@patch("main.rank_by_similarity", side_effect=_passthrough_rank)
+@patch("main.get_business_summary", return_value="some business summary")
+@patch("main.fetch_account_items", return_value=[])
+@patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
+@patch("main.get_corp_code", return_value="00126380")
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
+@patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
+@patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
+@patch("main.load_dart_api_key", return_value="dummy-key")
+def test_run_shortlists_by_text_then_narrows_by_financial_profile(
+    mock_key, mock_map, mock_sector, mock_ticker_info, mock_corp_code, mock_extract,
+    mock_fetch, mock_business_summary, mock_rank, mock_screen, mock_build_peer, mock_export,
+):
+    """Text similarity picks a business-alike shortlist wider than the peer
+    count; the financial profile then decides which of those actually price
+    on comparable terms."""
+    mock_screen.return_value = [
+        {"ticker": t, "market_cap": 100.0, "country": "us"} for t in "ABCDEF"
+    ]
+    mock_build_peer.side_effect = lambda ticker, *a, **k: _sample_peer(ticker)
+
+    run(["--target", "005930", "--peer-count", "2", "--output", "out.xlsx"])
+
+    # shortlist is SHORTLIST_MULTIPLE x the peer count, not the peer count
+    assert mock_rank.call_args.kwargs["count"] == 2 * SHORTLIST_MULTIPLE
+    # every shortlisted candidate is priced, but only peer_count survive
+    assert mock_build_peer.call_count == 6
+    assert len(mock_export.call_args.args[1]) == 2

@@ -11,11 +11,17 @@ from yf_client import (
     get_financials, get_depreciation_amortization, YfDataError,
 )
 from peer_similarity import rank_by_similarity
+from peer_profile import rank_by_financial_similarity
 from valuation import build_peer, value_target, Peer
 from excel_export import export_to_excel
 
 MOST_RECENT_FISCAL_YEAR = str(date.today().year - 1)
 BROAD_POOL_SIZE = 60
+# Text similarity shortlists this many times the requested peer count, and the
+# financial profile picks the final set out of it. Wide enough that the second
+# stage has a real choice, narrow enough that we only pull statements for a
+# few more companies than we end up using.
+SHORTLIST_MULTIPLE = 3
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -141,9 +147,11 @@ def run(argv: list[str]) -> str:
         exclude_company=target_info["name"],
     )
     candidates_with_summary = _gather_candidate_summaries(raw_candidates)
-    peer_candidates = rank_by_similarity(
-        target_summary, candidates_with_summary, count=args.peer_count,
+    shortlist = rank_by_similarity(
+        target_summary, candidates_with_summary,
+        count=args.peer_count * SHORTLIST_MULTIPLE,
     )
+    peer_candidates = shortlist
     if len(peer_candidates) < args.peer_count:
         print(
             f"경고: 요청한 동종기업 수({args.peer_count})보다 적은 "
@@ -165,6 +173,8 @@ def run(argv: list[str]) -> str:
             )
             continue
         peers.append(peer)
+
+    peers = rank_by_financial_similarity(target_peer, peers, count=args.peer_count)
 
     valuation = value_target(
         corp_name=args.target,

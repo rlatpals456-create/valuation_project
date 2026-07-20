@@ -280,3 +280,36 @@ def test_value_target_degrades_to_the_single_multiple_when_only_one_peer_is_vali
     assert result.implied_equity_value_low == result.implied_equity_value_high
     assert result.dispersion == 0.0
     assert result.dispersion_is_high is False
+
+
+# --- financial profile inputs on Peer ---------------------------------------
+
+def _profile_financials(op_current, op_prior, da_current, da_prior, debt=100.0, cash=40.0):
+    return {
+        "total_assets": {"current": 1000.0, "prior": 900.0},
+        "total_liabilities": {"current": 400.0, "prior": 350.0},
+        "cash_and_equivalents": {"current": cash, "prior": 30.0},
+        "total_debt": {"current": debt, "prior": 85.0},
+        "operating_income": {"current": op_current, "prior": op_prior},
+        "depreciation_amortization": {"current": da_current, "prior": da_prior},
+    }
+
+
+def test_build_peer_records_prior_ebitda_and_da_for_profiling():
+    """Ranking peers on capital intensity and growth needs both years'
+    EBITDA and the D&A that went into it, not just the multiple."""
+    peer = build_peer(
+        "T", "T", "kr", "KRW", 1000.0, _profile_financials(60.0, 50.0, 10.0, 8.0),
+    )
+
+    assert peer.ebitda == 70.0
+    assert peer.ebitda_prior == 58.0
+    assert peer.da == 10.0
+
+
+def test_build_peer_prior_ebitda_is_none_when_prior_operating_income_missing():
+    peer = build_peer(
+        "T", "T", "kr", "KRW", 1000.0, _profile_financials(60.0, None, 10.0, None),
+    )
+
+    assert peer.ebitda_prior is None
