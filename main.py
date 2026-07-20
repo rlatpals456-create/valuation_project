@@ -29,6 +29,16 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--target", required=True, help="평가 대상 6자리 종목코드")
     parser.add_argument("--peer-count", type=int, default=15, help="동종기업 개수 (기본 15)")
     parser.add_argument("--output", default=None, help="결과 엑셀 파일 경로")
+    parser.add_argument(
+        "--profile",
+        default=None,
+        help=(
+            "동종기업을 찾을 때 사업설명 대신 사용할 문장 "
+            '(예: "semiconductor memory: DRAM, NAND, HBM"). '
+            "복합기업은 공시된 사업설명이 주력 사업을 대표하지 못해 엉뚱한 "
+            "동종기업이 잡히므로, 어느 사업 기준으로 비교할지 직접 지정한다."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -135,12 +145,22 @@ def run(argv: list[str]) -> str:
             f"{args.target}: 목표기업의 EBITDA를 계산할 수 없습니다 (영업이익 데이터 없음)"
         )
 
-    target_summary = get_business_summary(target_ticker)
-    if not target_summary:
-        raise ValueError(
-            f"{args.target}: 목표기업의 사업설명을 가져올 수 없어 "
-            "유사도 기반 동종기업 선별이 불가능합니다"
+    if args.profile:
+        target_summary = args.profile
+        print(
+            f"참고: 지정한 사업 프로파일로 동종기업을 선별합니다. "
+            f"평가에는 여전히 전사 EBITDA를 사용하므로, 다른 사업부문도 "
+            f"선별된 동종기업의 배수로 평가됩니다",
+            file=sys.stderr,
         )
+    else:
+        target_summary = get_business_summary(target_ticker)
+        if not target_summary:
+            raise ValueError(
+                f"{args.target}: 목표기업의 사업설명을 가져올 수 없어 "
+                "유사도 기반 동종기업 선별이 불가능합니다 "
+                "(--profile 로 비교 기준을 직접 지정할 수 있습니다)"
+            )
 
     raw_candidates = screen_peers(
         sector_industry["sector"], count=BROAD_POOL_SIZE, exclude_ticker=target_ticker,

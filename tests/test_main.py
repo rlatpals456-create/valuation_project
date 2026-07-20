@@ -666,3 +666,94 @@ def test_run_shortlists_by_text_then_narrows_by_financial_profile(
     # every shortlisted candidate is priced, but only peer_count survive
     assert mock_build_peer.call_count == 6
     assert len(mock_export.call_args.args[1]) == 2
+
+
+@patch("main.export_to_excel")
+@patch("main.build_peer_from_ticker")
+@patch("main.rank_by_similarity")
+@patch("main.screen_peers")
+@patch("main.get_business_summary")
+@patch("main.fetch_account_items", return_value=[])
+@patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
+@patch("main.get_corp_code", return_value="00126380")
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
+@patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Consumer Electronics"})
+@patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
+@patch("main.load_dart_api_key", return_value="dummy-key")
+def test_run_ranks_against_a_supplied_profile_instead_of_the_filed_summary(
+    mock_key, mock_map, mock_sector, mock_ticker_info, mock_corp_code, mock_extract,
+    mock_fetch, mock_business_summary, mock_screen, mock_rank, mock_build_peer, mock_export,
+):
+    """Samsung's filed summary lists refrigerators and washing machines, so
+    similarity ranking returns Sony and LG rather than memory makers. The
+    profile lets the caller state which business is being valued."""
+    mock_business_summary.return_value = "refrigerators, washing machines, vacuum cleaners"
+    mock_screen.return_value = [{"ticker": "MU", "market_cap": 100.0, "country": "us"}]
+    mock_rank.return_value = [{"ticker": "MU", "market_cap": 100.0, "country": "us", "summary": "memory"}]
+    mock_build_peer.return_value = _sample_peer("MU")
+
+    run([
+        "--target", "005930", "--peer-count", "1", "--output", "out.xlsx",
+        "--profile", "semiconductor memory: DRAM, NAND, HBM",
+    ])
+
+    assert mock_rank.call_args.args[0] == "semiconductor memory: DRAM, NAND, HBM"
+
+
+@patch("main.export_to_excel")
+@patch("main.build_peer_from_ticker")
+@patch("main.rank_by_similarity")
+@patch("main.screen_peers")
+@patch("main.get_business_summary", return_value="")
+@patch("main.fetch_account_items", return_value=[])
+@patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
+@patch("main.get_corp_code", return_value="00126380")
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
+@patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
+@patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
+@patch("main.load_dart_api_key", return_value="dummy-key")
+def test_run_with_a_profile_does_not_need_a_filed_summary(
+    mock_key, mock_map, mock_sector, mock_ticker_info, mock_corp_code, mock_extract,
+    mock_fetch, mock_business_summary, mock_screen, mock_rank, mock_build_peer, mock_export,
+):
+    """A missing summary is fatal only because ranking has nothing to match
+    on. A supplied profile removes that dependency entirely."""
+    mock_screen.return_value = [{"ticker": "MU", "market_cap": 100.0, "country": "us"}]
+    mock_rank.return_value = [{"ticker": "MU", "market_cap": 100.0, "country": "us", "summary": "memory"}]
+    mock_build_peer.return_value = _sample_peer("MU")
+
+    assert run([
+        "--target", "005930", "--peer-count", "1", "--output", "out.xlsx",
+        "--profile", "semiconductor memory",
+    ]) == "out.xlsx"
+
+
+@patch("main.export_to_excel")
+@patch("main.build_peer_from_ticker")
+@patch("main.rank_by_similarity")
+@patch("main.screen_peers")
+@patch("main.get_business_summary", return_value="anything")
+@patch("main.fetch_account_items", return_value=[])
+@patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
+@patch("main.get_corp_code", return_value="00126380")
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
+@patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
+@patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
+@patch("main.load_dart_api_key", return_value="dummy-key")
+def test_run_warns_that_a_profile_does_not_carve_out_a_division(
+    mock_key, mock_map, mock_sector, mock_ticker_info, mock_corp_code, mock_extract,
+    mock_fetch, mock_business_summary, mock_screen, mock_rank, mock_build_peer, mock_export, capsys,
+):
+    """The profile steers peer selection only — the whole company's EBITDA is
+    still what gets multiplied, so a conglomerate's other divisions are priced
+    on the chosen peers' multiple too."""
+    mock_screen.return_value = [{"ticker": "MU", "market_cap": 100.0, "country": "us"}]
+    mock_rank.return_value = [{"ticker": "MU", "market_cap": 100.0, "country": "us", "summary": "memory"}]
+    mock_build_peer.return_value = _sample_peer("MU")
+
+    run([
+        "--target", "005930", "--peer-count", "1", "--output", "out.xlsx",
+        "--profile", "semiconductor memory",
+    ])
+
+    assert "전사 EBITDA" in capsys.readouterr().err

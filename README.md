@@ -28,8 +28,26 @@ DART_API_KEY 환경변수 또는 프로젝트 루트의 .env 파일에 발급받
 - --target: 평가 대상 한국 상장사 6자리 종목코드 (필수)
 - --peer-count: 최종 동종기업 개수, 기본값 15
 - --output: 결과 엑셀 파일 경로, 기본값 valuation_<종목코드>_<날짜>.xlsx
+- --profile: 동종기업을 찾을 때 공시 사업설명 대신 사용할 문장
 
 네트워크 호출이 많아 한 번 실행에 수 분이 걸린다.
+
+### --profile: 복합기업의 비교 기준 지정
+
+복합기업은 공시된 사업설명이 주력 사업을 대표하지 못한다. 삼성전자의 사업설명은
+냉장고·세탁기·청소기 나열이 큰 비중을 차지해서, 그대로 두면 삼성전기·LG전자·소니가
+동종기업으로 잡히고 반도체 기업은 20위권 밖으로 밀린다.
+
+--profile 로 비교 기준을 직접 문장으로 준다.
+
+    python main.py --target 005930 \
+      --profile "Semiconductor memory manufacturer. Designs and produces DRAM, NAND flash and high bandwidth memory (HBM) for servers and data centers."
+
+같은 후보군에서 마이크론·SK하이닉스·TSMC·키옥시아가 상위로 올라온다.
+
+주의: --profile 은 **동종기업 선별만** 바꾼다. 평가에는 여전히 전사 EBITDA를 쓰므로,
+"삼성전자 전체를 반도체 배수로 평가하면 얼마인가"에 답하는 것이지 사업부문별
+합산(SOTP)이 아니다. 다른 사업부문도 선별된 동종기업의 배수로 평가된다.
 
 ## 동작
 
