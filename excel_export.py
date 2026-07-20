@@ -41,13 +41,8 @@ def _write_summary_sheet(sheet, valuation: TargetValuation) -> None:
             f"{valuation.implied_equity_value_high:,.0f}",
         ),
     ]
-    if valuation.dispersion_is_high:
-        rows.append((
-            "경고",
-            f"동종기업 배수 분산이 커 단일 배수로 가치를 특정하기 어렵습니다 "
-            f"(사분위 범위 / 중앙값 = {valuation.dispersion:.2f}). "
-            "위 추정치보다 가치 범위를 근거로 판단하십시오.",
-        ))
+    if valuation.dispersion_warning:
+        rows.append(("경고", valuation.dispersion_warning))
     for row in rows:
         sheet.append(row)
 

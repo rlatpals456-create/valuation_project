@@ -1,8 +1,30 @@
+import functools
+
 import yfinance as yf
 
 
 class YfDataError(Exception):
     pass
+
+
+@functools.lru_cache(maxsize=None)
+def _info(ticker: str) -> dict:
+    """Returns yfinance's `.info` payload for `ticker`, fetched at most once
+    per process.
+
+    A single valuation touches the same ticker from several angles — sector,
+    market cap, reporting currency, business summary — and a peer that
+    survives similarity ranking is looked up again to build its Peer. Each of
+    those is one HTTP round-trip against the same payload, so they are
+    memoized rather than refetched. Call `clear_info_cache()` to drop it.
+    """
+    return yf.Ticker(ticker).info
+
+
+def clear_info_cache() -> None:
+    """Drops the memoized `.info` payloads. Tests use this to keep cases
+    independent; a CLI run is short-lived enough not to need it."""
+    _info.cache_clear()
 
 
 def to_yf_ticker(stock_code: str, market: str = "KS") -> str:
@@ -18,7 +40,7 @@ def get_sector_industry(ticker: str) -> dict:
 
     Raises YfDataError if sector/industry info is unavailable.
     """
-    info = yf.Ticker(ticker).info
+    info = _info(ticker)
     sector = info.get("sector")
     industry = info.get("industry")
     if not sector or not industry:
@@ -31,7 +53,7 @@ def get_market_cap(ticker: str) -> float:
 
     Raises YfDataError if market cap is unavailable.
     """
-    info = yf.Ticker(ticker).info
+    info = _info(ticker)
     market_cap = info.get("marketCap")
     if market_cap is None:
         raise YfDataError(f"No market cap available for ticker {ticker}")
@@ -41,14 +63,14 @@ def get_market_cap(ticker: str) -> float:
 def get_currency(ticker: str) -> str:
     """Returns the reporting currency code (e.g. "USD", "KRW") for the given
     ticker, or "UNKNOWN" if yfinance has no currency info for it."""
-    info = yf.Ticker(ticker).info
+    info = _info(ticker)
     return info.get("currency") or "UNKNOWN"
 
 
 def get_business_summary(ticker: str) -> str:
     """Returns the yfinance "longBusinessSummary" for the given ticker, or ""
     if unavailable."""
-    info = yf.Ticker(ticker).info
+    info = _info(ticker)
     return info.get("longBusinessSummary") or ""
 
 
@@ -67,7 +89,7 @@ def get_ticker_info(ticker: str) -> dict:
     "UNKNOWN" and name falls back to the ticker symbol itself when yfinance
     has no long/short name for it.
     """
-    info = yf.Ticker(ticker).info
+    info = _info(ticker)
     market_cap = info.get("marketCap")
     if market_cap is None:
         raise YfDataError(f"No market cap available for ticker {ticker}")
@@ -146,7 +168,11 @@ def _interleave(groups: list[list[dict]]) -> list[dict]:
 
 
 def screen_peers(
-    sector: str, count: int, exclude_ticker: str, regions: tuple[str, ...] = PEER_REGIONS,
+    sector: str,
+    count: int,
+    exclude_ticker: str,
+    exclude_company: str = "",
+    regions: tuple[str, ...] = PEER_REGIONS,
 ) -> list[dict]:
     """Screens each region in `regions` for the largest companies in `sector`
     (a broad yfinance sector such as "Technology" — broader than the narrower
@@ -161,7 +187,8 @@ def screen_peers(
     4,912,260,841,472 USD, burying every US company thousands of rows deep.
     Within a region the quotes share a currency, so the ordering holds.
 
-    `exclude_ticker` (the target company itself) is dropped, as are listings
+    `exclude_ticker` (the target company itself) is dropped along with every
+    other listing of `exclude_company`, as are listings
     whose quote and reporting currencies disagree, and multiple listings of
     the same company (cross-listed tickers, preferred vs common shares) are
     deduplicated down to their highest-market-cap listing.
@@ -175,9 +202,15 @@ def screen_peers(
     # Seeded with the target's own company so its other listings — notably a
     # Korean preferred share, which carries the same company name as the
     # common share — can't come back as a peer and be valued against itself.
+    # `exclude_company` is what makes this hold in general: reading the name
+    # off the target's own screened quote only works while the target ranks
+    # into the pool, which a KOSDAQ target, or one outside `regions`, never
+    # does — leaving the guard weakest where it matters most.
     seen_companies = {
         _company_dedup_key(q) for q in quotes if q.get("symbol") == exclude_ticker
     }
+    if exclude_company:
+        seen_companies.add(exclude_company)
     for quote in quotes:
         ticker = quote.get("symbol")
         if not ticker or ticker == exclude_ticker:
@@ -236,16 +269,29 @@ def get_depreciation_amortization(ticker: str, fiscal_year: str) -> dict:
     }
 
 
+def _statement_row(df, row_name: str):
+    """Returns the `row_name` row of a yfinance statement DataFrame, or None
+    when the frame or that line item is absent."""
+    if df is None or df.empty or row_name not in df.index:
+        return None
+    return df.loc[row_name]
+
+
+def _amount(value) -> float | None:
+    """Coerces a statement cell to float, treating missing and NaN alike as
+    "not reported"."""
+    return None if value is None or _is_nan(value) else float(value)
+
+
 def _amount_for_year(df, row_name: str, year: int) -> float | None:
     """Returns the value of `row_name` in the column whose fiscal year-end
     falls in `year`, or None if the row or that year is missing."""
-    if df is None or df.empty or row_name not in df.index:
+    row = _statement_row(df, row_name)
+    if row is None:
         return None
-    row = df.loc[row_name]
     for column, value in row.items():
-        if getattr(column, "year", None) != year:
-            continue
-        return None if value is None or _is_nan(value) else float(value)
+        if getattr(column, "year", None) == year:
+            return _amount(value)
     return None
 
 
@@ -255,14 +301,12 @@ def _two_year_row(df, row_name: str) -> dict:
     fiscal year-end dates, most recent first). Returns None for a year
     when the row or column is missing.
     """
-    if df is None or df.empty or row_name not in df.index:
+    row = _statement_row(df, row_name)
+    if row is None:
         return {"current": None, "prior": None}
-    row = df.loc[row_name]
-    current = row.iloc[0] if len(row) > 0 else None
-    prior = row.iloc[1] if len(row) > 1 else None
     return {
-        "current": float(current) if current is not None and not _is_nan(current) else None,
-        "prior": float(prior) if prior is not None and not _is_nan(prior) else None,
+        "current": _amount(row.iloc[0]) if len(row) > 0 else None,
+        "prior": _amount(row.iloc[1]) if len(row) > 1 else None,
     }
 
 

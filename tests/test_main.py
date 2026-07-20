@@ -22,6 +22,10 @@ SAMPLE_TICKER_INFO = {
     "market_cap": 3000.0, "currency": "USD", "financial_currency": "USD", "name": "Apple Inc.",
 }
 
+SAMPLE_TARGET_INFO = {
+    "market_cap": 500_000.0, "currency": "KRW", "name": "Samsung Electronics",
+}
+
 
 def _passthrough_rank(target_summary, candidates, count):
     """Stands in for the embedding model: keeps screen order, honours count."""
@@ -202,7 +206,7 @@ def test_run_backfills_target_da_from_yfinance(
 @patch("main.fetch_account_items", return_value=[])
 @patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
 @patch("main.get_corp_code", return_value="00126380")
-@patch("main.get_ticker_info", return_value={"market_cap": 500_000.0, "currency": "KRW", "name": "Samsung Electronics"})
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
 @patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
 @patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
 @patch("main.load_dart_api_key", return_value="dummy-key")
@@ -227,7 +231,7 @@ def test_run_produces_output_file(
 @patch("main.fetch_account_items", return_value=[])
 @patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
 @patch("main.get_corp_code", return_value="00126380")
-@patch("main.get_ticker_info", return_value={"market_cap": 500_000.0, "currency": "KRW", "name": "Samsung Electronics"})
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
 @patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
 @patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
 @patch("main.load_dart_api_key", return_value="dummy-key")
@@ -252,7 +256,7 @@ def test_run_warns_when_fewer_peers_found_than_requested(
 @patch("main.fetch_account_items", return_value=[])
 @patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
 @patch("main.get_corp_code", return_value="00126380")
-@patch("main.get_ticker_info", return_value={"market_cap": 500_000.0, "currency": "KRW", "name": "Samsung Electronics"})
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
 @patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
 @patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
 @patch("main.load_dart_api_key", return_value="dummy-key")
@@ -286,7 +290,7 @@ def test_run_warns_when_fewer_than_two_valid_peers(
 @patch("main.fetch_account_items", return_value=[])
 @patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
 @patch("main.get_corp_code", return_value="00126380")
-@patch("main.get_ticker_info", return_value={"market_cap": 500_000.0, "currency": "KRW", "name": "Samsung Electronics"})
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
 @patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
 @patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
 @patch("main.load_dart_api_key", return_value="dummy-key")
@@ -328,7 +332,7 @@ def test_run_skips_peer_that_raises_and_continues(
 @patch("main.fetch_account_items", return_value=[])
 @patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
 @patch("main.get_corp_code", return_value="00126380")
-@patch("main.get_ticker_info", return_value={"market_cap": 500_000.0, "currency": "KRW", "name": "Samsung Electronics"})
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
 @patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
 @patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
 @patch("main.load_dart_api_key", return_value="dummy-key")
@@ -359,7 +363,7 @@ def test_run_skips_peer_raising_any_of_the_expected_exception_types(
 @patch("main.fetch_account_items", return_value=[])
 @patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
 @patch("main.get_corp_code", return_value="00126380")
-@patch("main.get_ticker_info", return_value={"market_cap": 500_000.0, "currency": "KRW", "name": "Samsung Electronics"})
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
 @patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
 @patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
 @patch("main.load_dart_api_key", return_value="dummy-key")
@@ -391,7 +395,7 @@ def test_run_fetches_corp_code_map_once_regardless_of_peer_count(
 @patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
 @patch("main.get_financials", return_value=SAMPLE_FINANCIALS)
 @patch("main.get_corp_code")
-@patch("main.get_ticker_info", return_value={"market_cap": 500_000.0, "currency": "KRW", "name": "Samsung Electronics"})
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
 @patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
 @patch("main.fetch_corp_code_map", return_value={"005930": "00126380", "111111": "00000001", "222222": "00000002"})
 @patch("main.load_dart_api_key", return_value="dummy-key")
@@ -423,7 +427,7 @@ def test_run_reuses_corp_code_map_for_target_and_every_korean_peer(
 @patch("main.fetch_account_items", return_value=[])
 @patch("main.extract_financials")
 @patch("main.get_corp_code", return_value="00126380")
-@patch("main.get_ticker_info", return_value={"market_cap": 500_000.0, "currency": "KRW", "name": "Samsung Electronics"})
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
 @patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
 @patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
 @patch("main.load_dart_api_key", return_value="dummy-key")
@@ -468,7 +472,7 @@ def test_main_exits_cleanly_when_target_ebitda_unavailable(mock_run, capsys):
 @patch("main.fetch_account_items", return_value=[])
 @patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
 @patch("main.get_corp_code", return_value="00126380")
-@patch("main.get_ticker_info", return_value={"market_cap": 500_000.0, "currency": "KRW", "name": "Samsung Electronics"})
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
 @patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
 @patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
 @patch("main.load_dart_api_key", return_value="dummy-key")
@@ -514,7 +518,7 @@ def test_gather_candidate_summaries_skips_candidates_without_summary(mock_summar
 @patch("main.fetch_account_items", return_value=[])
 @patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
 @patch("main.get_corp_code", return_value="00126380")
-@patch("main.get_ticker_info", return_value={"market_cap": 500_000.0, "currency": "KRW", "name": "Samsung Electronics"})
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
 @patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
 @patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
 @patch("main.load_dart_api_key", return_value="dummy-key")
@@ -540,7 +544,7 @@ def test_run_raises_value_error_when_target_business_summary_unavailable(
 @patch("main.fetch_account_items", return_value=[])
 @patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
 @patch("main.get_corp_code", return_value="00126380")
-@patch("main.get_ticker_info", return_value={"market_cap": 500_000.0, "currency": "KRW", "name": "Samsung Electronics"})
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
 @patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
 @patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
 @patch("main.load_dart_api_key", return_value="dummy-key")
@@ -559,7 +563,10 @@ def test_run_screens_by_sector_then_ranks_candidate_pool_by_similarity(
 
     run(["--target", "005930", "--peer-count", "1", "--output", "out.xlsx"])
 
-    mock_screen.assert_called_once_with("Technology", count=60, exclude_ticker="005930.KS")
+    mock_screen.assert_called_once_with(
+        "Technology", count=60, exclude_ticker="005930.KS",
+        exclude_company="Samsung Electronics",
+    )
     mock_rank.assert_called_once_with("target summary", ranked, count=1)
 
 
@@ -595,7 +602,7 @@ def test_main_exits_with_code_1_on_known_exceptions(
 @patch("main.fetch_account_items", return_value=[])
 @patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
 @patch("main.get_corp_code", return_value="00126380")
-@patch("main.get_ticker_info", return_value={"market_cap": 500_000.0, "currency": "KRW", "name": "Samsung Electronics"})
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
 @patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
 @patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
 @patch("main.load_dart_api_key", return_value="dummy-key")

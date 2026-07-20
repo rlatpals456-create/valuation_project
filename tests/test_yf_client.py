@@ -210,17 +210,32 @@ def test_get_ticker_info_defaults_currency_to_unknown_when_missing(mock_ticker_c
 
 
 @patch("yf_client.yf.Ticker")
-def test_get_ticker_info_falls_back_to_short_name_then_ticker(mock_ticker_cls):
+def test_get_ticker_info_falls_back_to_short_name(mock_ticker_cls):
     mock_ticker = MagicMock()
     mock_ticker.info = {"marketCap": 100.0, "currency": "KRW", "shortName": "Short Corp"}
     mock_ticker_cls.return_value = mock_ticker
 
-    result = get_ticker_info("SOME")
-    assert result["name"] == "Short Corp"
+    assert get_ticker_info("SOME")["name"] == "Short Corp"
 
+
+@patch("yf_client.yf.Ticker")
+def test_get_ticker_info_falls_back_to_the_ticker_when_unnamed(mock_ticker_cls):
+    mock_ticker = MagicMock()
     mock_ticker.info = {"marketCap": 100.0, "currency": "KRW"}
-    result = get_ticker_info("SOME")
-    assert result["name"] == "SOME"
+    mock_ticker_cls.return_value = mock_ticker
+
+    assert get_ticker_info("SOME")["name"] == "SOME"
+
+
+def _quote(symbol, market_cap, market, currency, financial_currency=None, name=None):
+    return {
+        "symbol": symbol,
+        "marketCap": market_cap,
+        "market": market,
+        "currency": currency,
+        "financialCurrency": currency if financial_currency is None else financial_currency,
+        "longName": name or symbol,
+    }
 
 
 @patch("yf_client.yf.screen")
@@ -308,16 +323,6 @@ def test_screen_peers_dedup_falls_back_to_short_name_then_symbol(mock_query_cls,
     assert [p["ticker"] for p in result] == ["AAA", "BBB", "CCC"]
 
 
-def _quote(symbol, market_cap, market, currency, financial_currency=None, name=None):
-    return {
-        "symbol": symbol,
-        "marketCap": market_cap,
-        "market": market,
-        "currency": currency,
-        "financialCurrency": currency if financial_currency is None else financial_currency,
-        "longName": name or symbol,
-    }
-
 
 @patch("yf_client.yf.screen")
 @patch("yf_client.yf.EquityQuery")
@@ -379,6 +384,32 @@ def test_screen_peers_excludes_other_listings_of_the_target_company(
     }
 
     result = screen_peers("Technology", count=5, exclude_ticker="005930.KS", regions=("kr",))
+
+    assert [p["ticker"] for p in result] == ["000660.KS"]
+
+
+@patch("yf_client.yf.screen")
+@patch("yf_client.yf.EquityQuery")
+def test_screen_peers_excludes_the_target_company_even_when_its_own_listing_never_screens(
+    mock_query_cls, mock_screen,
+):
+    """Deriving the target's company identity from the screened quotes only
+    works while the target itself ranks into the pool. A KOSDAQ target, or one
+    outside PEER_REGIONS, never appears — and its preferred share would then be
+    valued against it. The caller already knows the company name, so it says
+    so rather than letting it be inferred."""
+    mock_query_cls.return_value = "mock-query"
+    mock_screen.return_value = {
+        "quotes": [
+            _quote("005935.KS", 1_134_913, "kr_market", "KRW", name="Samsung Electronics Co., Ltd."),
+            _quote("000660.KS", 1_307_552, "kr_market", "KRW", name="SK hynix Inc."),
+        ]
+    }
+
+    result = screen_peers(
+        "Technology", count=5, exclude_ticker="005930.KS",
+        exclude_company="Samsung Electronics Co., Ltd.", regions=("kr",),
+    )
 
     assert [p["ticker"] for p in result] == ["000660.KS"]
 

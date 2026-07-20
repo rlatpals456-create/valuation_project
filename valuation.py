@@ -140,13 +140,30 @@ class TargetValuation:
     q1_ev_ebitda: float
     q3_ev_ebitda: float
     dispersion: float
-    dispersion_is_high: bool
     target_ebitda: float
     implied_ev: float
     target_net_debt: float
     implied_equity_value: float
     implied_equity_value_low: float
     implied_equity_value_high: float
+
+    @property
+    def dispersion_is_high(self) -> bool:
+        return self.dispersion > HIGH_DISPERSION
+
+    @property
+    def dispersion_warning(self) -> str | None:
+        """The one wording of the "these peers disagree too much" caveat, so
+        the workbook and the console can't drift apart on it."""
+        if not self.dispersion_is_high:
+            return None
+        return (
+            f"동종기업 배수 분산이 큽니다 "
+            f"(사분위 범위 / 중앙값 = {self.dispersion:.2f}). "
+            f"중앙값 {self.median_ev_ebitda:.2f}배 기준 추정치보다 "
+            f"가치 범위 {self.implied_equity_value_low:,.0f} ~ "
+            f"{self.implied_equity_value_high:,.0f}를 근거로 판단하십시오."
+        )
 
 
 def _valid_multiples(peers: list[Peer]) -> list[float]:
@@ -169,6 +186,16 @@ def average_ev_ebitda(peers: list[Peer]) -> float:
     return sum(valid) / len(valid)
 
 
+def _quartiles(sorted_multiples: list[float]) -> tuple[float, float, float]:
+    """Returns (q1, median, q3). A single multiple has no quartiles to speak
+    of, so it stands in for all three."""
+    if len(sorted_multiples) == 1:
+        only = sorted_multiples[0]
+        return only, only, only
+    q1, median, q3 = statistics.quantiles(sorted_multiples, n=4, method="inclusive")
+    return q1, median, q3
+
+
 def multiple_stats(peers: list[Peer]) -> dict:
     """Summarizes the non-excluded peers' EV/EBITDA multiples as
     {"count", "mean", "median", "q1", "q3"}.
@@ -185,12 +212,14 @@ def multiple_stats(peers: list[Peer]) -> dict:
     Raises ValueError if no valid peers remain.
     """
     valid = sorted(_valid_multiples(peers))
-    mean = sum(valid) / len(valid)
-    if len(valid) == 1:
-        only = valid[0]
-        return {"count": 1, "mean": mean, "median": only, "q1": only, "q3": only}
-    q1, median, q3 = statistics.quantiles(valid, n=4, method="inclusive")
-    return {"count": len(valid), "mean": mean, "median": median, "q1": q1, "q3": q3}
+    q1, median, q3 = _quartiles(valid)
+    return {
+        "count": len(valid),
+        "mean": average_ev_ebitda(peers),
+        "median": median,
+        "q1": q1,
+        "q3": q3,
+    }
 
 
 def value_target(
@@ -217,7 +246,6 @@ def value_target(
         q1_ev_ebitda=stats["q1"],
         q3_ev_ebitda=stats["q3"],
         dispersion=dispersion,
-        dispersion_is_high=dispersion > HIGH_DISPERSION,
         target_ebitda=target_ebitda,
         implied_ev=implied_ev,
         target_net_debt=target_net_debt,
