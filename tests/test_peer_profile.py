@@ -10,7 +10,7 @@ def _peer(ticker, ebitda, ebitda_prior, da, total_debt=0.0, cash=0.0):
         total_debt=total_debt, cash=cash, total_assets=None, total_liabilities=None,
         ebitda=ebitda, ev=1000.0, ev_ebitda=1000.0 / ebitda if ebitda else None,
         year_used="current", excluded=False, exclude_reason=None,
-        ebitda_prior=ebitda_prior, da=da,
+        ebitda_prior=ebitda_prior, da=da, ebitda_current=ebitda,
     )
 
 
@@ -87,3 +87,18 @@ def test_rank_by_financial_similarity_falls_back_to_input_order_without_a_target
     ranked = rank_by_financial_similarity(target, peers, count=2)
 
     assert [p.ticker for p in ranked] == ["A", "B"]
+
+
+def test_financial_profile_reads_trailing_figures_not_the_normalized_multiple_base():
+    """`ebitda` is a three-year mean once normalization is on, while
+    `ebitda_prior` and `da` are single years. Mixing the two bases makes
+    "growth" the change from one year to a three-year average, which is not a
+    growth rate at all — the profile describes the business, so it stays
+    entirely on trailing figures."""
+    peer = _peer("A", ebitda=60.0, ebitda_prior=80.0, da=40.0)
+    peer.ebitda_current = 100.0
+
+    profile = financial_profile(peer)
+
+    assert profile["ebitda_growth"] == pytest.approx(0.25)   # (100-80)/80
+    assert profile["da_intensity"] == pytest.approx(0.4)     # 40/100

@@ -23,6 +23,10 @@ def financial_profile(peer) -> dict | None:
     """Returns the peer's dimensionless financial profile, or None when any
     component is missing.
 
+    Every figure is the trailing single year, deliberately: `peer.ebitda` is a
+    three-year mean once normalization is on, and mixing the two bases turns
+    growth into the change from one year to an average of three.
+
     - ebitda_growth: where the company sits in its cycle and what growth is
       priced into it.
     - da_intensity: D&A over EBITDA — the sharpest available split between a
@@ -30,14 +34,15 @@ def financial_profile(peer) -> dict | None:
       blind to the capital that produced it.
     - net_debt_to_ebitda: leverage, which moves EV independently of earnings.
     """
-    if peer.ebitda is None or not peer.ebitda or peer.ebitda_prior is None:
+    trailing = peer.ebitda_current
+    if trailing is None or not trailing or peer.ebitda_prior is None:
         return None
     if peer.da is None or not peer.ebitda_prior:
         return None
     return {
-        "ebitda_growth": (peer.ebitda - peer.ebitda_prior) / abs(peer.ebitda_prior),
-        "da_intensity": peer.da / peer.ebitda,
-        "net_debt_to_ebitda": (peer.total_debt - peer.cash) / peer.ebitda,
+        "ebitda_growth": (trailing - peer.ebitda_prior) / abs(peer.ebitda_prior),
+        "da_intensity": peer.da / trailing,
+        "net_debt_to_ebitda": (peer.total_debt - peer.cash) / trailing,
     }
 
 

@@ -65,7 +65,7 @@ def _backfill_depreciation_amortization(financials: dict, ticker: str) -> None:
     except Exception as exc:  # optional enrichment: never fail the run over it
         print(f"경고: {ticker} yfinance 감가상각비 조회 실패: {exc}", file=sys.stderr)
         return
-    filled = [year for year in ("current", "prior")
+    filled = [year for year in ("current", "prior", "prior2")
               if da[year] is None and fallback[year] is not None]
     for year in filled:
         da[year] = fallback[year]

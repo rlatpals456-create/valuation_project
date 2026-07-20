@@ -23,6 +23,9 @@ class Peer:
     industry: str = ""
     # Kept for financial-profile ranking, which compares peers on growth and
     # capital intensity rather than on the multiple they already produce.
+    # These stay single-year even though `ebitda` is normalized: a growth rate
+    # measured from one year to a three-year mean would not be a growth rate.
+    ebitda_current: float | None = None
     ebitda_prior: float | None = None
     da: float | None = None
 
@@ -41,6 +44,37 @@ def compute_ev(market_cap: float, total_debt: float, cash: float) -> float:
     return market_cap + total_debt - cash
 
 
+NORMALIZATION_YEARS = ("current", "prior", "prior2")
+
+
+def normalized_ebitda(financials: dict) -> float | None:
+    """Returns mid-cycle EBITDA: the mean of EBITDA across the three reported
+    years. Returns None if any year is missing.
+
+    A single year's earnings is wherever the cycle happens to sit, and in
+    semiconductors that is a swing of several times over — SK hynix filed
+    +47.2tn, +23.5tn and -7.7tn KRW of operating income across three years.
+    Read off the latest year alone, the multiple falls exactly when earnings
+    peak, so the richest moment in the cycle reads as the cheapest.
+
+    The loss year is averaged in rather than skipped: a trough is part of the
+    cycle being normalized, not an anomaly to route around.
+
+    None rather than a shorter average, because a peer normalized over two
+    years produces a multiple that cannot be compared with one normalized
+    over three.
+    """
+    operating_income = financials["operating_income"]
+    depreciation = financials["depreciation_amortization"]
+    yearly = []
+    for year in NORMALIZATION_YEARS:
+        ebitda = compute_ebitda(operating_income.get(year), depreciation.get(year))
+        if ebitda is None:
+            return None
+        yearly.append(ebitda)
+    return sum(yearly) / len(yearly)
+
+
 def build_peer(
     ticker: str,
     name: str,
@@ -53,10 +87,11 @@ def build_peer(
 ) -> Peer:
     """Builds a Peer from raw financial figures (in the shape returned by
     dart_client.extract_financials / yf_client.get_financials), applying the
-    negative-EBITDA fallback rule:
-      - if current-year EBITDA < 0, use prior-year EBITDA instead
-      - if prior-year EBITDA is also < 0 or unavailable, exclude the peer
-    EV is always computed from current-year total_debt/cash.
+    normalization rule: EBITDA is the mean of the three reported years, so
+    the multiple reflects mid-cycle earnings rather than whichever year was
+    filed most recently. A peer is excluded when those three years average to
+    a loss, or when three years cannot be assembled at all. EV is always
+    computed from current-year total_debt/cash, since EV is measured today.
 
     `financial_currency` is the currency `financials` is denominated in. When
     it differs from `currency` (the currency market_cap is quoted in) the peer
@@ -74,29 +109,23 @@ def build_peer(
     current_ebitda = compute_ebitda(financials["operating_income"]["current"], current_da)
     prior_ebitda_reported = compute_ebitda(financials["operating_income"]["prior"], prior_da)
 
-    year_used = "current"
-    ebitda = current_ebitda
+    ebitda = normalized_ebitda(financials)
+    year_used = "3개년 평균"
     excluded = False
     exclude_reason = None
-    da_used = current_da
 
-    if ebitda is None or ebitda < 0:
-        prior_ebitda = prior_ebitda_reported
-        if prior_ebitda is None or prior_ebitda < 0:
-            excluded = True
-            exclude_reason = "2개년 연속 EBITDA 적자"
-            ebitda = current_ebitda
-            year_used = "current"
-            da_used = current_da
-        else:
-            ebitda = prior_ebitda
-            year_used = "prior"
-            da_used = prior_da
+    if ebitda is None:
+        excluded = True
+        exclude_reason = "3개년 실적을 확보하지 못해 정규화 불가"
+        ebitda = current_ebitda
+        year_used = "current"
+    elif ebitda < 0:
+        excluded = True
+        exclude_reason = "3개년 평균 EBITDA 적자"
 
-    if da_used is None:
+    if current_da is None:
         print(
-            f"경고: {ticker} {year_used}년도 감가상각비 데이터 없음, "
-            "영업이익만으로 EBITDA 근사",
+            f"경고: {ticker} 감가상각비 데이터 없음, 영업이익만으로 EBITDA 근사",
             file=sys.stderr,
         )
 
@@ -125,8 +154,9 @@ def build_peer(
         excluded=excluded,
         exclude_reason=exclude_reason,
         industry=industry,
+        ebitda_current=current_ebitda,
         ebitda_prior=prior_ebitda_reported,
-        da=da_used,
+        da=current_da,
     )
 
 

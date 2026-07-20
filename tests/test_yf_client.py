@@ -23,7 +23,7 @@ def test_get_depreciation_amortization_selects_columns_by_fiscal_year(mock_ticke
 
     result = get_depreciation_amortization("005930.KS", "2025")
 
-    assert result == {"current": 46.9, "prior": 40.1}
+    assert result == {"current": 46.9, "prior": 40.1, "prior2": 38.0}
 
 
 @patch("yf_client.yf.Ticker")
@@ -31,24 +31,24 @@ def test_get_depreciation_amortization_matches_year_not_column_position(mock_tic
     """The requested fiscal year may not be yfinance's most recent column."""
     mock_ticker = MagicMock()
     mock_ticker.cashflow = _cashflow_df(
-        {"Depreciation And Amortization": [50.0, 46.9, 40.1]}, [2026, 2025, 2024],
+        {"Depreciation And Amortization": [50.0, 46.9, 40.1, 38.0]}, [2026, 2025, 2024, 2023],
     )
     mock_ticker_cls.return_value = mock_ticker
 
     result = get_depreciation_amortization("005930.KS", "2025")
 
-    assert result == {"current": 46.9, "prior": 40.1}
+    assert result == {"current": 46.9, "prior": 40.1, "prior2": 38.0}
 
 
 @patch("yf_client.yf.Ticker")
 def test_get_depreciation_amortization_returns_none_when_year_absent(mock_ticker_cls):
     mock_ticker = MagicMock()
     mock_ticker.cashflow = _cashflow_df(
-        {"Depreciation And Amortization": [38.0]}, [2023],
+        {"Depreciation And Amortization": [38.0]}, [2020],  # outside the 2023-2025 window
     )
     mock_ticker_cls.return_value = mock_ticker
 
-    assert get_depreciation_amortization("005930.KS", "2025") == {"current": None, "prior": None}
+    assert get_depreciation_amortization("005930.KS", "2025") == {"current": None, "prior": None, "prior2": None}
 
 
 @patch("yf_client.yf.Ticker")
@@ -57,7 +57,7 @@ def test_get_depreciation_amortization_returns_none_when_row_missing(mock_ticker
     mock_ticker.cashflow = _cashflow_df({"Free Cash Flow": [1.0]}, [2025])
     mock_ticker_cls.return_value = mock_ticker
 
-    assert get_depreciation_amortization("005930.KS", "2025") == {"current": None, "prior": None}
+    assert get_depreciation_amortization("005930.KS", "2025") == {"current": None, "prior": None, "prior2": None}
 
 
 def test_to_yf_ticker_kospi():
@@ -482,8 +482,8 @@ def test_get_financials_extracts_current_and_prior_year(mock_ticker_cls):
     assert result["total_liabilities"] == {"current": 400.0, "prior": 350.0}
     assert result["cash_and_equivalents"] == {"current": 50.0, "prior": 40.0}
     assert result["total_debt"] == {"current": 100.0, "prior": 85.0}
-    assert result["operating_income"] == {"current": 60.0, "prior": -5.0}
-    assert result["depreciation_amortization"] == {"current": 10.0, "prior": 9.0}
+    assert result["operating_income"] == {"current": 60.0, "prior": -5.0, "prior2": None}
+    assert result["depreciation_amortization"] == {"current": 10.0, "prior": 9.0, "prior2": None}
 
 
 @patch("yf_client.yf.Ticker")
@@ -499,8 +499,8 @@ def test_get_financials_missing_row_returns_none(mock_ticker_cls):
 
     result = get_financials("AAPL")
 
-    assert result["operating_income"] == {"current": None, "prior": None}
-    assert result["depreciation_amortization"] == {"current": None, "prior": None}
+    assert result["operating_income"] == {"current": None, "prior": None, "prior2": None}
+    assert result["depreciation_amortization"] == {"current": None, "prior": None, "prior2": None}
 
 
 @patch("yf_client.yf.Ticker")
@@ -535,3 +535,19 @@ def test_get_financials_nan_cell_returns_none(mock_ticker_cls):
     # Non-NaN cells should resolve normally
     assert result["total_liabilities"] == {"current": 400.0, "prior": 350.0}
     assert result["cash_and_equivalents"] == {"current": 50.0, "prior": 40.0}
+
+
+@patch("yf_client.yf.Ticker")
+def test_get_depreciation_amortization_covers_three_years_for_normalization(mock_ticker_cls):
+    """Korean filers leave D&A out of the statements DART serves, so the whole
+    normalization window has to come from the cash flow statement — a missing
+    third year would exclude the target from its own valuation."""
+    mock_ticker = MagicMock()
+    mock_ticker.cashflow = _cashflow_df(
+        {"Depreciation And Amortization": [46.9, 40.1, 38.0]}, [2025, 2024, 2023],
+    )
+    mock_ticker_cls.return_value = mock_ticker
+
+    result = get_depreciation_amortization("005930.KS", "2025")
+
+    assert result == {"current": 46.9, "prior": 40.1, "prior2": 38.0}

@@ -121,12 +121,17 @@ def _sum_match_amount(items: list[dict], names: list[str], amount_key: str) -> f
 
 
 def extract_financials(account_items: list[dict]) -> dict:
-    """Extracts standardized financial figures for both the current and
-    prior year from a raw DART account item list.
+    """Extracts standardized financial figures from a raw DART account item
+    list.
 
     Returns a dict of dicts, e.g.:
         {"total_assets": {"current": 123.0, "prior": 110.0}, ...}
     Each leaf value is a float or None if that line item wasn't found.
+
+    Income-statement and cash-flow lines (operating income, D&A) also carry
+    "prior2", the third year DART serves, because a single year's earnings is
+    wherever the cycle happens to sit. Balance-sheet lines carry two years
+    only: debt and cash enter EV at their current value, not an average.
     """
     fields = {
         "total_assets": TOTAL_ASSETS_NAMES,
@@ -148,4 +153,12 @@ def extract_financials(account_items: list[dict]) -> dict:
         "current": _sum_match_amount(account_items, DEPRECIATION_AMORTIZATION_NAMES, "thstrm_amount"),
         "prior": _sum_match_amount(account_items, DEPRECIATION_AMORTIZATION_NAMES, "frmtrm_amount"),
     }
+    # Flows carry a third year so EBITDA can be normalized over a cycle;
+    # balance-sheet items stay point-in-time, since EV is measured today.
+    result["operating_income"]["prior2"] = _first_match_amount(
+        account_items, OPERATING_INCOME_NAMES, "bfefrmtrm_amount",
+    )
+    result["depreciation_amortization"]["prior2"] = _sum_match_amount(
+        account_items, DEPRECIATION_AMORTIZATION_NAMES, "bfefrmtrm_amount",
+    )
     return result

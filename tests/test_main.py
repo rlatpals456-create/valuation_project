@@ -16,8 +16,8 @@ SAMPLE_FINANCIALS = {
     "total_liabilities": {"current": 400.0, "prior": 350.0},
     "cash_and_equivalents": {"current": 50.0, "prior": 40.0},
     "total_debt": {"current": 100.0, "prior": 85.0},
-    "operating_income": {"current": 60.0, "prior": 55.0},
-    "depreciation_amortization": {"current": 10.0, "prior": 9.0},
+    "operating_income": {"current": 60.0, "prior": 55.0, "prior2": 50.0},
+    "depreciation_amortization": {"current": 10.0, "prior": 9.0, "prior2": 8.0},
 }
 
 SAMPLE_TICKER_INFO = {
@@ -117,11 +117,11 @@ def test_build_peer_from_ticker_treats_dart_financials_as_krw(
 
 DART_FINANCIALS_WITHOUT_DA = {
     **SAMPLE_FINANCIALS,
-    "depreciation_amortization": {"current": None, "prior": None},
+    "depreciation_amortization": {"current": None, "prior": None, "prior2": None},
 }
 
 
-@patch("main.get_depreciation_amortization", return_value={"current": 30.0, "prior": 25.0})
+@patch("main.get_depreciation_amortization", return_value={"current": 30.0, "prior": 25.0, "prior2": 20.0})
 @patch("main.get_ticker_info", return_value={
     "market_cap": 3000.0, "currency": "KRW", "financial_currency": "KRW", "name": "Samsung",
 })
@@ -136,7 +136,8 @@ def test_build_peer_from_ticker_backfills_missing_da_from_yfinance(
     peer = build_peer_from_ticker("005930.KS", "kr", "dummy-key", {}, industry="Semiconductors")
 
     mock_da.assert_called_once()
-    assert peer.ebitda == 60.0 + 30.0
+    # mid-cycle of (60+30), (55+25), (50+20)
+    assert peer.ebitda == 80.0
 
 
 @patch("main.get_depreciation_amortization")
@@ -152,7 +153,8 @@ def test_build_peer_from_ticker_prefers_dart_da_over_yfinance(
     peer = build_peer_from_ticker("005930.KS", "kr", "dummy-key", {}, industry="Semiconductors")
 
     mock_da.assert_not_called()
-    assert peer.ebitda == 60.0 + 10.0
+    # mid-cycle of (60+10), (55+9), (50+8)
+    assert peer.ebitda == 64.0
 
 
 @patch("main.get_depreciation_amortization", side_effect=YfDataError("no cashflow"))
@@ -169,7 +171,8 @@ def test_build_peer_from_ticker_survives_yfinance_da_failure(
     not drop an otherwise valid peer."""
     peer = build_peer_from_ticker("005930.KS", "kr", "dummy-key", {}, industry="Semiconductors")
 
-    assert peer.ebitda == 60.0
+    # degrades to operating income alone, still averaged: (60+55+50)/3
+    assert peer.ebitda == 55.0
     assert peer.excluded is False
 
 
@@ -178,7 +181,7 @@ def test_build_peer_from_ticker_survives_yfinance_da_failure(
 @patch("main.screen_peers", return_value=[{"ticker": "AAPL", "market_cap": 3000.0, "country": "us"}])
 @patch("main.rank_by_similarity", side_effect=_passthrough_rank)
 @patch("main.get_business_summary", return_value="some business summary")
-@patch("main.get_depreciation_amortization", return_value={"current": 30.0, "prior": 25.0})
+@patch("main.get_depreciation_amortization", return_value={"current": 30.0, "prior": 25.0, "prior2": 20.0})
 @patch("main.fetch_account_items", return_value=[])
 @patch("main.extract_financials", side_effect=lambda *_: deepcopy(DART_FINANCIALS_WITHOUT_DA))
 @patch("main.get_corp_code", return_value="00126380")
@@ -197,7 +200,7 @@ def test_run_backfills_target_da_from_yfinance(
     run(["--target", "005930", "--peer-count", "1", "--output", "out.xlsx"])
 
     valuation = mock_export.call_args[0][0]
-    assert valuation.target_ebitda == 60.0 + 30.0
+    assert valuation.target_ebitda == 80.0
 
 
 @patch("main.export_to_excel")

@@ -138,11 +138,41 @@ def test_extract_financials_current_and_prior_year():
     assert result["total_liabilities"] == {"current": 400_000.0, "prior": 350_000.0}
     assert result["cash_and_equivalents"] == {"current": 50_000.0, "prior": 40_000.0}
     assert result["total_debt"] == {"current": 100_000.0, "prior": 85_000.0}
-    assert result["operating_income"] == {"current": 60_000.0, "prior": -5_000.0}
-    assert result["depreciation_amortization"] == {"current": 10_000.0, "prior": 9_000.0}
+    assert result["operating_income"] == {"current": 60_000.0, "prior": -5_000.0, "prior2": None}
+    assert result["depreciation_amortization"] == {"current": 10_000.0, "prior": 9_000.0, "prior2": None}
 
 
 def test_extract_financials_missing_field_returns_none():
     accounts_without_da = [a for a in SAMPLE_ACCOUNTS if a["account_nm"] != "감가상각비"]
     result = extract_financials(accounts_without_da)
-    assert result["depreciation_amortization"] == {"current": None, "prior": None}
+    assert result["depreciation_amortization"] == {"current": None, "prior": None, "prior2": None}
+
+
+def test_extract_financials_reads_three_years_of_flows_for_normalization():
+    """A single year's operating income is wherever the cycle happens to sit —
+    SK hynix swung +47tn, +23tn, -7.7tn across three filings. Normalizing needs
+    all three; the balance sheet stays point-in-time because EV is."""
+    items = [
+        {"sj_nm": "손익계산서", "account_nm": "영업이익",
+         "thstrm_amount": "60000", "frmtrm_amount": "-5000", "bfefrmtrm_amount": "30000"},
+        {"sj_nm": "현금흐름표", "account_nm": "감가상각비",
+         "thstrm_amount": "10000", "frmtrm_amount": "9000", "bfefrmtrm_amount": "8000"},
+    ]
+
+    result = extract_financials(items)
+
+    assert result["operating_income"] == {
+        "current": 60_000.0, "prior": -5_000.0, "prior2": 30_000.0,
+    }
+    assert result["depreciation_amortization"] == {
+        "current": 10_000.0, "prior": 9_000.0, "prior2": 8_000.0,
+    }
+
+
+def test_extract_financials_leaves_balance_sheet_items_on_two_years():
+    items = [
+        {"sj_nm": "재무상태표", "account_nm": "자산총계",
+         "thstrm_amount": "1000", "frmtrm_amount": "900", "bfefrmtrm_amount": "800"},
+    ]
+
+    assert set(extract_financials(items)["total_assets"]) == {"current", "prior"}

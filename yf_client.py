@@ -244,15 +244,16 @@ def get_financials(ticker: str) -> dict:
         "total_liabilities": _two_year_row(balance_sheet, "Total Liabilities Net Minority Interest"),
         "cash_and_equivalents": _two_year_row(balance_sheet, "Cash And Cash Equivalents"),
         "total_debt": _two_year_row(balance_sheet, "Total Debt"),
-        "operating_income": _two_year_row(income_stmt, "Operating Income"),
-        "depreciation_amortization": _two_year_row(cashflow, "Depreciation And Amortization"),
+        "operating_income": _three_year_row(income_stmt, "Operating Income"),
+        "depreciation_amortization": _three_year_row(cashflow, "Depreciation And Amortization"),
     }
 
 
 def get_depreciation_amortization(ticker: str, fiscal_year: str) -> dict:
-    """Returns {"current": float|None, "prior": float|None} depreciation and
-    amortization from yfinance's cash flow statement for `fiscal_year` and the
-    year before it.
+    """Returns {"current": float|None, "prior": float|None, "prior2": float|None}
+    depreciation and amortization from yfinance's cash flow statement for
+    `fiscal_year` and the two years before it — the whole window EBITDA is
+    normalized over, since Korean filers leave D&A out of DART entirely.
 
     Used to fill the gap left by DART, whose statements roll D&A into a single
     aggregate 조정 line for filers such as Samsung Electronics — leaving EBITDA
@@ -266,6 +267,7 @@ def get_depreciation_amortization(ticker: str, fiscal_year: str) -> dict:
     return {
         "current": _amount_for_year(cashflow, "Depreciation And Amortization", year),
         "prior": _amount_for_year(cashflow, "Depreciation And Amortization", year - 1),
+        "prior2": _amount_for_year(cashflow, "Depreciation And Amortization", year - 2),
     }
 
 
@@ -293,6 +295,19 @@ def _amount_for_year(df, row_name: str, year: int) -> float | None:
         if getattr(column, "year", None) == year:
             return _amount(value)
     return None
+
+
+def _three_year_row(df, row_name: str) -> dict:
+    """Like `_two_year_row`, plus the year before those two.
+
+    Income-statement and cash-flow lines need the third year so EBITDA can be
+    normalized across a cycle rather than read off whichever year happens to
+    be most recent.
+    """
+    years = _two_year_row(df, row_name)
+    row = _statement_row(df, row_name)
+    years["prior2"] = _amount(row.iloc[2]) if row is not None and len(row) > 2 else None
+    return years
 
 
 def _two_year_row(df, row_name: str) -> dict:
