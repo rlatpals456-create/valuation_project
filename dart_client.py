@@ -11,12 +11,28 @@ class DartApiError(Exception):
     pass
 
 
+def _get(url: str, params: dict, api_key: str):
+    """Calls DART, converting transport failures into DartApiError with the
+    API key stripped out.
+
+    requests embeds the failing URL — query string included — in its exception
+    message, so an unwrapped timeout printed the key straight to the terminal
+    and into whatever log the run was piped to.
+    """
+    try:
+        return requests.get(url, params=params, timeout=30)
+    except requests.RequestException as exc:
+        raise DartApiError(
+            f"DART 요청 실패 ({url}): {str(exc).replace(api_key, '<redacted>')}"
+        ) from None
+
+
 def fetch_corp_code_map(api_key: str) -> dict[str, str]:
     """Downloads DART's corp code list and returns a dict mapping
     6-digit stock_code -> 8-digit corp_code for all companies that have
     a stock_code (i.e., are listed).
     """
-    response = requests.get(CORP_CODE_URL, params={"crtfc_key": api_key}, timeout=30)
+    response = _get(CORP_CODE_URL, {"crtfc_key": api_key}, api_key)
     response.raise_for_status()
     content_type = response.headers.get("Content-Type", "")
     if "zip" not in content_type and response.content[:2] != b"PK":
@@ -75,16 +91,16 @@ def fetch_account_items(
     fs_div: "CFS" for consolidated statements, "OFS" for standalone.
     reprt_code: "11011" is the annual report.
     """
-    response = requests.get(
+    response = _get(
         FINANCIAL_STATEMENT_URL,
-        params={
+        {
             "crtfc_key": api_key,
             "corp_code": corp_code,
             "bsns_year": year,
             "reprt_code": reprt_code,
             "fs_div": fs_div,
         },
-        timeout=30,
+        api_key,
     )
     response.raise_for_status()
     payload = response.json()

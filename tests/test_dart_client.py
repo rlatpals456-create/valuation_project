@@ -3,6 +3,7 @@ import zipfile
 from unittest.mock import patch, MagicMock
 
 import pytest
+import requests
 
 from dart_client import fetch_corp_code_map, get_corp_code, DartApiError, fetch_account_items, extract_financials
 
@@ -176,3 +177,32 @@ def test_extract_financials_leaves_balance_sheet_items_on_two_years():
     ]
 
     assert set(extract_financials(items)["total_assets"]) == {"current", "prior"}
+
+
+def test_network_failures_do_not_leak_the_api_key():
+    """requests puts the failing URL — query string and all — into the
+    exception message, so a DART timeout printed the key into the terminal and
+    into any log the run was piped to."""
+    key = "0123456789abcdef0123456789abcdef01234567"
+    with patch("dart_client.requests.get") as mock_get:
+        mock_get.side_effect = requests.ConnectTimeout(
+            f"HTTPSConnectionPool(host='opendart.fss.or.kr', port=443): "
+            f"Max retries exceeded with url: /api/corpCode.xml?crtfc_key={key}"
+        )
+
+        with pytest.raises(DartApiError) as exc:
+            fetch_corp_code_map(key)
+
+    assert key not in str(exc.value)
+    assert "opendart.fss.or.kr" in str(exc.value)
+
+
+def test_account_item_network_failures_do_not_leak_the_api_key():
+    key = "0123456789abcdef0123456789abcdef01234567"
+    with patch("dart_client.requests.get") as mock_get:
+        mock_get.side_effect = requests.ConnectTimeout(f"boom crtfc_key={key}")
+
+        with pytest.raises(DartApiError) as exc:
+            fetch_account_items("00126380", key, "2025")
+
+    assert key not in str(exc.value)
