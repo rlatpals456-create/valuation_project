@@ -127,7 +127,7 @@ def test_build_peer_no_warning_when_da_present(capsys):
 
 import pytest
 
-from valuation import Peer, average_ev_ebitda, value_target
+from valuation import Peer, average_ev_ebitda, multiple_stats, value_target
 
 
 def _peer(ev_ebitda, excluded=False):
@@ -161,3 +161,122 @@ def test_value_target_computes_implied_equity_value():
     assert result.target_net_debt == 300.0
     assert result.implied_equity_value == 14700.0
     assert result.peer_count_used == 2
+
+
+def test_build_peer_excludes_peer_when_market_cap_currency_differs_from_financials():
+    peer = build_peer(
+        "AAPLCO.CL", "Apple Inc.", "co", "COP", market_cap=1.6e16,
+        financials=_financials(op_income_cur=100.0, da_cur=20.0, op_income_prior=90.0, da_prior=15.0),
+        financial_currency="USD",
+    )
+    assert peer.excluded is True
+    assert peer.ev_ebitda is None
+    assert "COP" in peer.exclude_reason and "USD" in peer.exclude_reason
+
+
+def test_build_peer_keeps_peer_when_market_cap_and_financials_share_currency():
+    peer = build_peer(
+        "6758.T", "Sony Group Corporation", "jp", "JPY", market_cap=1000.0,
+        financials=_financials(op_income_cur=100.0, da_cur=20.0, op_income_prior=90.0, da_prior=15.0),
+        financial_currency="JPY",
+    )
+    assert peer.excluded is False
+    assert peer.ev_ebitda == peer.ev / 120.0
+
+
+def test_build_peer_excludes_peer_when_financial_currency_unverifiable():
+    peer = build_peer(
+        "SOME", "Some Corp", "us", "USD", market_cap=1000.0,
+        financials=_financials(op_income_cur=100.0, da_cur=20.0, op_income_prior=90.0, da_prior=15.0),
+        financial_currency="UNKNOWN",
+    )
+    assert peer.excluded is True
+    assert peer.ev_ebitda is None
+
+
+def test_build_peer_currency_mismatch_reason_takes_precedence_over_ebitda_loss():
+    peer = build_peer(
+        "AAPLCO.CL", "Apple Inc.", "co", "COP", market_cap=1.6e16,
+        financials=_financials(op_income_cur=-100.0, da_cur=20.0, op_income_prior=-90.0, da_prior=15.0),
+        financial_currency="USD",
+    )
+    assert peer.excluded is True
+    assert "통화 불일치" in peer.exclude_reason
+
+
+# --- median-based valuation with a dispersion band -------------------------
+
+SKEWED_MULTIPLES = [17.06, 17.86, 21.98, 24.76, 53.10, 86.43, 87.07, 132.73]
+
+
+def test_multiple_stats_reports_median_and_quartiles():
+    """The real SK hynix peer set: eight correctly-selected semiconductor
+    peers whose multiples still span 17x to 133x."""
+    stats = multiple_stats([_peer(m) for m in SKEWED_MULTIPLES])
+
+    assert stats["count"] == 8
+    assert stats["median"] == pytest.approx(38.93)
+    assert stats["q1"] == pytest.approx(20.95)
+    assert stats["q3"] == pytest.approx(86.59)
+    assert stats["mean"] == pytest.approx(55.12375)
+
+
+def test_value_target_uses_the_median_not_the_mean():
+    """A single 132x outlier drags the mean 42% above the median, and with it
+    the whole implied valuation."""
+    result = value_target(
+        corp_name="T", ticker="000660", industry="Semiconductors",
+        peers=[_peer(m) for m in SKEWED_MULTIPLES],
+        target_ebitda=100.0, target_total_debt=0.0, target_cash=0.0,
+    )
+
+    assert result.median_ev_ebitda == pytest.approx(38.93)
+    assert result.implied_ev == pytest.approx(3893.0)
+    assert result.average_ev_ebitda == pytest.approx(55.12375)
+
+
+def test_value_target_reports_an_equity_value_band_from_the_quartiles():
+    result = value_target(
+        corp_name="T", ticker="000660", industry="Semiconductors",
+        peers=[_peer(m) for m in SKEWED_MULTIPLES],
+        target_ebitda=100.0, target_total_debt=300.0, target_cash=100.0,
+    )
+
+    assert result.implied_equity_value_low == pytest.approx(20.95 * 100.0 - 200.0)
+    assert result.implied_equity_value_high == pytest.approx(86.59 * 100.0 - 200.0)
+
+
+def test_value_target_flags_a_peer_set_too_dispersed_to_support_a_point_estimate():
+    result = value_target(
+        corp_name="T", ticker="000660", industry="Semiconductors",
+        peers=[_peer(m) for m in SKEWED_MULTIPLES],
+        target_ebitda=100.0, target_total_debt=0.0, target_cash=0.0,
+    )
+
+    assert result.dispersion == pytest.approx((86.59 - 20.95) / 38.93)
+    assert result.dispersion_is_high is True
+
+
+def test_value_target_does_not_flag_a_tightly_clustered_peer_set():
+    result = value_target(
+        corp_name="T", ticker="000660", industry="Semiconductors",
+        peers=[_peer(m) for m in (19.5, 20.0, 20.5, 21.0)],
+        target_ebitda=100.0, target_total_debt=0.0, target_cash=0.0,
+    )
+
+    assert result.dispersion_is_high is False
+
+
+def test_value_target_degrades_to_the_single_multiple_when_only_one_peer_is_valid():
+    """statistics.quantiles needs at least two points; one peer must still
+    produce a valuation rather than crashing."""
+    result = value_target(
+        corp_name="T", ticker="000660", industry="Semiconductors",
+        peers=[_peer(20.0), _peer(None, excluded=True)],
+        target_ebitda=100.0, target_total_debt=0.0, target_cash=0.0,
+    )
+
+    assert result.median_ev_ebitda == 20.0
+    assert result.implied_equity_value_low == result.implied_equity_value_high
+    assert result.dispersion == 0.0
+    assert result.dispersion_is_high is False

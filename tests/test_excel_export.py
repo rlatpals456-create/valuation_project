@@ -14,12 +14,16 @@ def _sample_peer():
     )
 
 
-def _sample_valuation():
-    return TargetValuation(
+def _sample_valuation(**overrides):
+    fields = dict(
         corp_name="Test Corp", ticker="005930", industry="Semiconductors",
-        peer_count_used=1, average_ev_ebitda=25.4, target_ebitda=1000.0,
+        peer_count_used=1, average_ev_ebitda=25.4, median_ev_ebitda=25.4,
+        q1_ev_ebitda=20.0, q3_ev_ebitda=30.0, dispersion=0.394, target_ebitda=1000.0,
         implied_ev=25400.0, target_net_debt=300.0, implied_equity_value=25100.0,
+        implied_equity_value_low=19700.0, implied_equity_value_high=29700.0,
     )
+    fields.update(overrides)
+    return TargetValuation(**fields)
 
 
 def test_export_to_excel_creates_two_sheets(tmp_path):
@@ -64,3 +68,41 @@ def test_export_to_excel_detail_sheet_includes_industry_column(tmp_path):
     assert rows[0][4] == "업종"
     assert rows[0][3] == "통화"
     assert rows[1][4] == "Consumer Electronics"
+
+
+def test_summary_sheet_reports_the_median_and_the_quartile_band(tmp_path):
+    """A point estimate alone hides how far the peers disagree, which is the
+    whole question when multiples span an order of magnitude."""
+    output_path = tmp_path / "result.xlsx"
+    export_to_excel(_sample_valuation(), [_sample_peer()], str(output_path))
+
+    rows = dict(
+        r[:2] for r in load_workbook(output_path)["요약"].iter_rows(values_only=True)
+    )
+    assert rows["중앙값 EV/EBITDA"] == 25.4
+    assert rows["평균 EV/EBITDA (참고)"] == 25.4
+    assert rows["EV/EBITDA 사분위 범위 (Q1~Q3)"] == "20.00 ~ 30.00"
+    assert rows["추정 지분(자본)가치 범위"] == "19,700 ~ 29,700"
+
+
+def test_summary_sheet_warns_when_the_peer_multiples_are_too_dispersed(tmp_path):
+    output_path = tmp_path / "result.xlsx"
+    export_to_excel(
+        _sample_valuation(dispersion=1.69),
+        [_sample_peer()], str(output_path),
+    )
+
+    rows = dict(
+        r[:2] for r in load_workbook(output_path)["요약"].iter_rows(values_only=True)
+    )
+    assert "동종기업 배수 분산이 큽니다" in rows["경고"]
+
+
+def test_summary_sheet_has_no_warning_row_for_a_tight_peer_set(tmp_path):
+    output_path = tmp_path / "result.xlsx"
+    export_to_excel(_sample_valuation(), [_sample_peer()], str(output_path))
+
+    rows = dict(
+        r[:2] for r in load_workbook(output_path)["요약"].iter_rows(values_only=True)
+    )
+    assert "경고" not in rows

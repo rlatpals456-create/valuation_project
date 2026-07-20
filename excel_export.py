@@ -25,12 +25,24 @@ def _write_summary_sheet(sheet, valuation: TargetValuation) -> None:
         ("종목코드", valuation.ticker),
         ("업종", valuation.industry),
         ("사용된 동종기업 수 (제외 후)", valuation.peer_count_used),
-        ("평균 EV/EBITDA", valuation.average_ev_ebitda),
+        ("중앙값 EV/EBITDA", valuation.median_ev_ebitda),
+        ("평균 EV/EBITDA (참고)", valuation.average_ev_ebitda),
+        (
+            "EV/EBITDA 사분위 범위 (Q1~Q3)",
+            f"{valuation.q1_ev_ebitda:.2f} ~ {valuation.q3_ev_ebitda:.2f}",
+        ),
         ("목표기업 EBITDA", valuation.target_ebitda),
         ("추정 EV", valuation.implied_ev),
         ("목표기업 순차입금", valuation.target_net_debt),
         ("추정 지분(자본)가치", valuation.implied_equity_value),
+        (
+            "추정 지분(자본)가치 범위",
+            f"{valuation.implied_equity_value_low:,.0f} ~ "
+            f"{valuation.implied_equity_value_high:,.0f}",
+        ),
     ]
+    if valuation.dispersion_warning:
+        rows.append(("경고", valuation.dispersion_warning))
     for row in rows:
         sheet.append(row)
 

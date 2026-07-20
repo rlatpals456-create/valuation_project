@@ -1,3 +1,4 @@
+import statistics
 import sys
 from dataclasses import dataclass
 
@@ -44,6 +45,7 @@ def build_peer(
     market_cap: float,
     financials: dict,
     industry: str = "",
+    financial_currency: str | None = None,
 ) -> Peer:
     """Builds a Peer from raw financial figures (in the shape returned by
     dart_client.extract_financials / yf_client.get_financials), applying the
@@ -51,6 +53,13 @@ def build_peer(
       - if current-year EBITDA < 0, use prior-year EBITDA instead
       - if prior-year EBITDA is also < 0 or unavailable, exclude the peer
     EV is always computed from current-year total_debt/cash.
+
+    `financial_currency` is the currency `financials` is denominated in. When
+    it differs from `currency` (the currency market_cap is quoted in) the peer
+    is excluded: EV would add figures in two currencies, so the resulting
+    multiple is arithmetically meaningless. Pass "UNKNOWN" when the reporting
+    currency can't be determined — unverifiable peers are excluded too, rather
+    than silently skewing the peer average. Passing None skips the check.
     """
     total_debt = financials["total_debt"]["current"] or 0.0
     cash = financials["cash_and_equivalents"]["current"] or 0.0
@@ -86,6 +95,12 @@ def build_peer(
             file=sys.stderr,
         )
 
+    if financial_currency is not None and financial_currency != currency:
+        excluded = True
+        exclude_reason = (
+            f"통화 불일치: 시가총액 {currency} vs 재무제표 {financial_currency}"
+        )
+
     ev_ebitda = None if (excluded or ebitda is None or ebitda == 0) else ev / ebitda
 
     return Peer(
@@ -108,6 +123,12 @@ def build_peer(
     )
 
 
+# Above this, the middle half of the peer multiples already spans more than
+# half the median — the peers disagree too much for a single multiple to mean
+# anything, and the valuation must be read as a range instead of a number.
+HIGH_DISPERSION = 0.5
+
+
 @dataclass
 class TargetValuation:
     corp_name: str
@@ -115,21 +136,90 @@ class TargetValuation:
     industry: str
     peer_count_used: int
     average_ev_ebitda: float
+    median_ev_ebitda: float
+    q1_ev_ebitda: float
+    q3_ev_ebitda: float
+    dispersion: float
     target_ebitda: float
     implied_ev: float
     target_net_debt: float
     implied_equity_value: float
+    implied_equity_value_low: float
+    implied_equity_value_high: float
+
+    @property
+    def dispersion_is_high(self) -> bool:
+        return self.dispersion > HIGH_DISPERSION
+
+    @property
+    def dispersion_warning(self) -> str | None:
+        """The one wording of the "these peers disagree too much" caveat, so
+        the workbook and the console can't drift apart on it."""
+        if not self.dispersion_is_high:
+            return None
+        return (
+            f"동종기업 배수 분산이 큽니다 "
+            f"(사분위 범위 / 중앙값 = {self.dispersion:.2f}). "
+            f"중앙값 {self.median_ev_ebitda:.2f}배 기준 추정치보다 "
+            f"가치 범위 {self.implied_equity_value_low:,.0f} ~ "
+            f"{self.implied_equity_value_high:,.0f}를 근거로 판단하십시오."
+        )
+
+
+def _valid_multiples(peers: list[Peer]) -> list[float]:
+    valid = [p.ev_ebitda for p in peers if not p.excluded and p.ev_ebitda is not None]
+    if not valid:
+        raise ValueError("No valid peers with a computable EV/EBITDA multiple")
+    return valid
 
 
 def average_ev_ebitda(peers: list[Peer]) -> float:
     """Arithmetic mean of ev_ebitda across non-excluded peers.
 
+    Reported for reference only. The mean is not used to value the target: a
+    single high-growth peer pulls it far above the rest, and peer multiples in
+    a sector routinely span an order of magnitude.
+
     Raises ValueError if no valid peers remain.
     """
-    valid = [p.ev_ebitda for p in peers if not p.excluded and p.ev_ebitda is not None]
-    if not valid:
-        raise ValueError("No valid peers with a computable EV/EBITDA multiple")
+    valid = _valid_multiples(peers)
     return sum(valid) / len(valid)
+
+
+def _quartiles(sorted_multiples: list[float]) -> tuple[float, float, float]:
+    """Returns (q1, median, q3). A single multiple has no quartiles to speak
+    of, so it stands in for all three."""
+    if len(sorted_multiples) == 1:
+        only = sorted_multiples[0]
+        return only, only, only
+    q1, median, q3 = statistics.quantiles(sorted_multiples, n=4, method="inclusive")
+    return q1, median, q3
+
+
+def multiple_stats(peers: list[Peer]) -> dict:
+    """Summarizes the non-excluded peers' EV/EBITDA multiples as
+    {"count", "mean", "median", "q1", "q3"}.
+
+    The median is the representative multiple because the distribution is
+    right-skewed: within one correctly-identified sector, a foundry, a memory
+    maker and an equipment supplier are priced on different growth and capital
+    intensity, so the mean tracks whichever peer is most richly valued rather
+    than the centre of the set.
+
+    With a single valid peer there are no quartiles, so its own multiple
+    stands in for all three.
+
+    Raises ValueError if no valid peers remain.
+    """
+    valid = sorted(_valid_multiples(peers))
+    q1, median, q3 = _quartiles(valid)
+    return {
+        "count": len(valid),
+        "mean": average_ev_ebitda(peers),
+        "median": median,
+        "q1": q1,
+        "q3": q3,
+    }
 
 
 def value_target(
@@ -141,20 +231,25 @@ def value_target(
     target_total_debt: float,
     target_cash: float,
 ) -> TargetValuation:
-    avg_multiple = average_ev_ebitda(peers)
-    implied_ev = avg_multiple * target_ebitda
+    stats = multiple_stats(peers)
     target_net_debt = target_total_debt - target_cash
-    implied_equity_value = implied_ev - target_net_debt
-    peer_count_used = sum(1 for p in peers if not p.excluded)
+    implied_ev = stats["median"] * target_ebitda
+    dispersion = (stats["q3"] - stats["q1"]) / stats["median"] if stats["median"] else 0.0
 
     return TargetValuation(
         corp_name=corp_name,
         ticker=ticker,
         industry=industry,
-        peer_count_used=peer_count_used,
-        average_ev_ebitda=avg_multiple,
+        peer_count_used=sum(1 for p in peers if not p.excluded),
+        average_ev_ebitda=stats["mean"],
+        median_ev_ebitda=stats["median"],
+        q1_ev_ebitda=stats["q1"],
+        q3_ev_ebitda=stats["q3"],
+        dispersion=dispersion,
         target_ebitda=target_ebitda,
         implied_ev=implied_ev,
         target_net_debt=target_net_debt,
-        implied_equity_value=implied_equity_value,
+        implied_equity_value=implied_ev - target_net_debt,
+        implied_equity_value_low=stats["q1"] * target_ebitda - target_net_debt,
+        implied_equity_value_high=stats["q3"] * target_ebitda - target_net_debt,
     )

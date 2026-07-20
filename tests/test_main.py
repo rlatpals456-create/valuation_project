@@ -1,3 +1,4 @@
+from copy import deepcopy
 from unittest.mock import patch, MagicMock
 
 import pytest
@@ -6,7 +7,7 @@ from config import ConfigError
 from dart_client import DartApiError
 from yf_client import YfDataError
 from valuation import Peer
-from main import main, run, build_peer_from_ticker
+from main import main, run, build_peer_from_ticker, _gather_candidate_summaries
 
 SAMPLE_FINANCIALS = {
     "total_assets": {"current": 1000.0, "prior": 900.0},
@@ -17,7 +18,18 @@ SAMPLE_FINANCIALS = {
     "depreciation_amortization": {"current": 10.0, "prior": 9.0},
 }
 
-SAMPLE_TICKER_INFO = {"market_cap": 3000.0, "currency": "USD", "name": "Apple Inc."}
+SAMPLE_TICKER_INFO = {
+    "market_cap": 3000.0, "currency": "USD", "financial_currency": "USD", "name": "Apple Inc.",
+}
+
+SAMPLE_TARGET_INFO = {
+    "market_cap": 500_000.0, "currency": "KRW", "name": "Samsung Electronics",
+}
+
+
+def _passthrough_rank(target_summary, candidates, count):
+    """Stands in for the embedding model: keeps screen order, honours count."""
+    return candidates[:count]
 
 
 def _sample_peer(ticker="AAPL"):
@@ -65,21 +77,142 @@ def test_build_peer_from_ticker_uses_yfinance_for_foreign_ticker(
     assert peer.currency == "USD"
     assert peer.name == "Apple Inc."
     assert peer.industry == "Technology"
+    assert peer.excluded is False
+
+
+@patch("main.get_ticker_info", return_value={
+    "market_cap": 1.6e16, "currency": "COP", "financial_currency": "USD", "name": "Apple Inc.",
+})
+@patch("main.get_financials", return_value=SAMPLE_FINANCIALS)
+@patch("main.get_corp_code")
+def test_build_peer_from_ticker_excludes_cross_listing_with_mismatched_currency(
+    mock_corp_code, mock_yf_financials, mock_ticker_info,
+):
+    peer = build_peer_from_ticker("AAPLCO.CL", "co", "dummy-key", {}, industry="Consumer Electronics")
+
+    assert peer.excluded is True
+    assert peer.ev_ebitda is None
+
+
+@patch("main.get_ticker_info", return_value={
+    "market_cap": 3000.0, "currency": "KRW", "financial_currency": "UNKNOWN",
+    "name": "LG Electronics Inc.",
+})
+@patch("main.get_financials")
+@patch("main.get_corp_code", return_value="00401731")
+@patch("main.fetch_account_items", return_value=[])
+@patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
+def test_build_peer_from_ticker_treats_dart_financials_as_krw(
+    mock_extract, mock_fetch, mock_corp_code, mock_yf_financials, mock_ticker_info,
+):
+    """DART statements are KRW by construction, so a sparse yfinance
+    financialCurrency must not exclude an otherwise valid Korean peer."""
+    peer = build_peer_from_ticker("066570.KS", "kr", "dummy-key", {}, industry="Consumer Electronics")
+
+    assert peer.excluded is False
+    assert peer.ev_ebitda is not None
+
+
+DART_FINANCIALS_WITHOUT_DA = {
+    **SAMPLE_FINANCIALS,
+    "depreciation_amortization": {"current": None, "prior": None},
+}
+
+
+@patch("main.get_depreciation_amortization", return_value={"current": 30.0, "prior": 25.0})
+@patch("main.get_ticker_info", return_value={
+    "market_cap": 3000.0, "currency": "KRW", "financial_currency": "KRW", "name": "Samsung",
+})
+@patch("main.get_corp_code", return_value="00126380")
+@patch("main.fetch_account_items", return_value=[])
+@patch("main.extract_financials", side_effect=lambda *_: deepcopy(DART_FINANCIALS_WITHOUT_DA))
+def test_build_peer_from_ticker_backfills_missing_da_from_yfinance(
+    mock_extract, mock_fetch, mock_corp_code, mock_ticker_info, mock_da,
+):
+    """DART's statements aggregate D&A into a lump 조정 line for some filers,
+    so EBITDA would silently collapse to operating income without a backfill."""
+    peer = build_peer_from_ticker("005930.KS", "kr", "dummy-key", {}, industry="Semiconductors")
+
+    mock_da.assert_called_once()
+    assert peer.ebitda == 60.0 + 30.0
+
+
+@patch("main.get_depreciation_amortization")
+@patch("main.get_ticker_info", return_value={
+    "market_cap": 3000.0, "currency": "KRW", "financial_currency": "KRW", "name": "Samsung",
+})
+@patch("main.get_corp_code", return_value="00126380")
+@patch("main.fetch_account_items", return_value=[])
+@patch("main.extract_financials", return_value=dict(SAMPLE_FINANCIALS))
+def test_build_peer_from_ticker_prefers_dart_da_over_yfinance(
+    mock_extract, mock_fetch, mock_corp_code, mock_ticker_info, mock_da,
+):
+    peer = build_peer_from_ticker("005930.KS", "kr", "dummy-key", {}, industry="Semiconductors")
+
+    mock_da.assert_not_called()
+    assert peer.ebitda == 60.0 + 10.0
+
+
+@patch("main.get_depreciation_amortization", side_effect=YfDataError("no cashflow"))
+@patch("main.get_ticker_info", return_value={
+    "market_cap": 3000.0, "currency": "KRW", "financial_currency": "KRW", "name": "Samsung",
+})
+@patch("main.get_corp_code", return_value="00126380")
+@patch("main.fetch_account_items", return_value=[])
+@patch("main.extract_financials", side_effect=lambda *_: deepcopy(DART_FINANCIALS_WITHOUT_DA))
+def test_build_peer_from_ticker_survives_yfinance_da_failure(
+    mock_extract, mock_fetch, mock_corp_code, mock_ticker_info, mock_da,
+):
+    """A backfill failure must degrade to the operating-income approximation,
+    not drop an otherwise valid peer."""
+    peer = build_peer_from_ticker("005930.KS", "kr", "dummy-key", {}, industry="Semiconductors")
+
+    assert peer.ebitda == 60.0
+    assert peer.excluded is False
+
+
+@patch("main.export_to_excel")
+@patch("main.build_peer_from_ticker")
+@patch("main.screen_peers", return_value=[{"ticker": "AAPL", "market_cap": 3000.0, "country": "us"}])
+@patch("main.rank_by_similarity", side_effect=_passthrough_rank)
+@patch("main.get_business_summary", return_value="some business summary")
+@patch("main.get_depreciation_amortization", return_value={"current": 30.0, "prior": 25.0})
+@patch("main.fetch_account_items", return_value=[])
+@patch("main.extract_financials", side_effect=lambda *_: deepcopy(DART_FINANCIALS_WITHOUT_DA))
+@patch("main.get_corp_code", return_value="00126380")
+@patch("main.get_ticker_info", return_value={
+    "market_cap": 500_000.0, "currency": "KRW", "financial_currency": "KRW", "name": "Samsung",
+})
+@patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
+@patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
+@patch("main.load_dart_api_key", return_value="dummy-key")
+def test_run_backfills_target_da_from_yfinance(
+    mock_key, mock_map, mock_sector, mock_ticker_info, mock_corp_code, mock_extract,
+    mock_fetch, mock_da, mock_business_summary, mock_rank, mock_screen, mock_build_peer, mock_export,
+):
+    mock_build_peer.return_value = _sample_peer()
+
+    run(["--target", "005930", "--peer-count", "1", "--output", "out.xlsx"])
+
+    valuation = mock_export.call_args[0][0]
+    assert valuation.target_ebitda == 60.0 + 30.0
 
 
 @patch("main.export_to_excel")
 @patch("main.build_peer_from_ticker")
 @patch("main.screen_peers")
+@patch("main.rank_by_similarity", side_effect=_passthrough_rank)
+@patch("main.get_business_summary", return_value="some business summary")
 @patch("main.fetch_account_items", return_value=[])
 @patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
 @patch("main.get_corp_code", return_value="00126380")
-@patch("main.get_ticker_info", return_value={"market_cap": 500_000.0, "currency": "KRW", "name": "Samsung Electronics"})
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
 @patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
 @patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
 @patch("main.load_dart_api_key", return_value="dummy-key")
 def test_run_produces_output_file(
     mock_key, mock_map, mock_sector, mock_ticker_info, mock_corp_code, mock_extract,
-    mock_fetch, mock_screen, mock_build_peer, mock_export,
+    mock_fetch, mock_business_summary, mock_rank, mock_screen, mock_build_peer, mock_export,
 ):
     mock_screen.return_value = [{"ticker": "AAPL", "market_cap": 3000.0, "country": "us"}]
     mock_build_peer.return_value = _sample_peer()
@@ -93,16 +226,18 @@ def test_run_produces_output_file(
 @patch("main.export_to_excel")
 @patch("main.build_peer_from_ticker")
 @patch("main.screen_peers")
+@patch("main.rank_by_similarity", side_effect=_passthrough_rank)
+@patch("main.get_business_summary", return_value="some business summary")
 @patch("main.fetch_account_items", return_value=[])
 @patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
 @patch("main.get_corp_code", return_value="00126380")
-@patch("main.get_ticker_info", return_value={"market_cap": 500_000.0, "currency": "KRW", "name": "Samsung Electronics"})
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
 @patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
 @patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
 @patch("main.load_dart_api_key", return_value="dummy-key")
 def test_run_warns_when_fewer_peers_found_than_requested(
     mock_key, mock_map, mock_sector, mock_ticker_info, mock_corp_code, mock_extract,
-    mock_fetch, mock_screen, mock_build_peer, mock_export, capsys,
+    mock_fetch, mock_business_summary, mock_rank, mock_screen, mock_build_peer, mock_export, capsys,
 ):
     mock_screen.return_value = [{"ticker": "AAPL", "market_cap": 3000.0, "country": "us"}]
     mock_build_peer.return_value = _sample_peer()
@@ -116,16 +251,18 @@ def test_run_warns_when_fewer_peers_found_than_requested(
 @patch("main.export_to_excel")
 @patch("main.build_peer_from_ticker")
 @patch("main.screen_peers")
+@patch("main.rank_by_similarity", side_effect=_passthrough_rank)
+@patch("main.get_business_summary", return_value="some business summary")
 @patch("main.fetch_account_items", return_value=[])
 @patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
 @patch("main.get_corp_code", return_value="00126380")
-@patch("main.get_ticker_info", return_value={"market_cap": 500_000.0, "currency": "KRW", "name": "Samsung Electronics"})
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
 @patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
 @patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
 @patch("main.load_dart_api_key", return_value="dummy-key")
 def test_run_warns_when_fewer_than_two_valid_peers(
     mock_key, mock_map, mock_sector, mock_ticker_info, mock_corp_code, mock_extract,
-    mock_fetch, mock_screen, mock_build_peer, mock_export, capsys,
+    mock_fetch, mock_business_summary, mock_rank, mock_screen, mock_build_peer, mock_export, capsys,
 ):
     excluded_peer = Peer(
         ticker="BAD", name="BAD", country="kr", currency="KRW", market_cap=100.0,
@@ -148,16 +285,18 @@ def test_run_warns_when_fewer_than_two_valid_peers(
 @patch("main.export_to_excel")
 @patch("main.build_peer_from_ticker")
 @patch("main.screen_peers")
+@patch("main.rank_by_similarity", side_effect=_passthrough_rank)
+@patch("main.get_business_summary", return_value="some business summary")
 @patch("main.fetch_account_items", return_value=[])
 @patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
 @patch("main.get_corp_code", return_value="00126380")
-@patch("main.get_ticker_info", return_value={"market_cap": 500_000.0, "currency": "KRW", "name": "Samsung Electronics"})
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
 @patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
 @patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
 @patch("main.load_dart_api_key", return_value="dummy-key")
 def test_run_skips_peer_that_raises_and_continues(
     mock_key, mock_map, mock_sector, mock_ticker_info, mock_corp_code, mock_extract,
-    mock_fetch, mock_screen, mock_build_peer, mock_export, capsys,
+    mock_fetch, mock_business_summary, mock_rank, mock_screen, mock_build_peer, mock_export, capsys,
 ):
     """Fix 1: a single peer raising a known error must not kill the whole run;
     it should be skipped with a stderr warning naming the ticker, and the run
@@ -188,10 +327,12 @@ def test_run_skips_peer_that_raises_and_continues(
 @patch("main.export_to_excel")
 @patch("main.build_peer_from_ticker")
 @patch("main.screen_peers")
+@patch("main.rank_by_similarity", side_effect=_passthrough_rank)
+@patch("main.get_business_summary", return_value="some business summary")
 @patch("main.fetch_account_items", return_value=[])
 @patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
 @patch("main.get_corp_code", return_value="00126380")
-@patch("main.get_ticker_info", return_value={"market_cap": 500_000.0, "currency": "KRW", "name": "Samsung Electronics"})
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
 @patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
 @patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
 @patch("main.load_dart_api_key", return_value="dummy-key")
@@ -201,7 +342,7 @@ def test_run_skips_peer_that_raises_and_continues(
 )
 def test_run_skips_peer_raising_any_of_the_expected_exception_types(
     mock_key, mock_map, mock_sector, mock_ticker_info, mock_corp_code, mock_extract,
-    mock_fetch, mock_screen, mock_build_peer, mock_export, exception_cls,
+    mock_fetch, mock_business_summary, mock_rank, mock_screen, mock_build_peer, mock_export, exception_cls,
 ):
     mock_screen.return_value = [
         {"ticker": "AAPL", "market_cap": 3000.0, "country": "us"},
@@ -217,16 +358,18 @@ def test_run_skips_peer_raising_any_of_the_expected_exception_types(
 @patch("main.export_to_excel")
 @patch("main.build_peer_from_ticker")
 @patch("main.screen_peers")
+@patch("main.rank_by_similarity", side_effect=_passthrough_rank)
+@patch("main.get_business_summary", return_value="some business summary")
 @patch("main.fetch_account_items", return_value=[])
 @patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
 @patch("main.get_corp_code", return_value="00126380")
-@patch("main.get_ticker_info", return_value={"market_cap": 500_000.0, "currency": "KRW", "name": "Samsung Electronics"})
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
 @patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
 @patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
 @patch("main.load_dart_api_key", return_value="dummy-key")
 def test_run_fetches_corp_code_map_once_regardless_of_peer_count(
     mock_key, mock_map, mock_sector, mock_ticker_info, mock_corp_code, mock_extract,
-    mock_fetch, mock_screen, mock_build_peer, mock_export,
+    mock_fetch, mock_business_summary, mock_rank, mock_screen, mock_build_peer, mock_export,
 ):
     """Fix 2: fetch_corp_code_map should be called exactly once per run, not
     once per peer."""
@@ -246,17 +389,19 @@ def test_run_fetches_corp_code_map_once_regardless_of_peer_count(
 
 @patch("main.export_to_excel")
 @patch("main.screen_peers")
+@patch("main.rank_by_similarity", side_effect=_passthrough_rank)
+@patch("main.get_business_summary", return_value="some business summary")
 @patch("main.fetch_account_items", return_value=[])
 @patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
 @patch("main.get_financials", return_value=SAMPLE_FINANCIALS)
 @patch("main.get_corp_code")
-@patch("main.get_ticker_info", return_value={"market_cap": 500_000.0, "currency": "KRW", "name": "Samsung Electronics"})
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
 @patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
 @patch("main.fetch_corp_code_map", return_value={"005930": "00126380", "111111": "00000001", "222222": "00000002"})
 @patch("main.load_dart_api_key", return_value="dummy-key")
 def test_run_reuses_corp_code_map_for_target_and_every_korean_peer(
     mock_key, mock_map, mock_sector, mock_ticker_info, mock_corp_code, mock_yf_financials,
-    mock_extract, mock_fetch, mock_screen, mock_export,
+    mock_extract, mock_fetch, mock_business_summary, mock_rank, mock_screen, mock_export,
 ):
     """Fix 2 (integration-level): with build_peer_from_ticker NOT mocked, the
     same corp_code_map fetched once at the top of run() must be threaded into
@@ -282,7 +427,7 @@ def test_run_reuses_corp_code_map_for_target_and_every_korean_peer(
 @patch("main.fetch_account_items", return_value=[])
 @patch("main.extract_financials")
 @patch("main.get_corp_code", return_value="00126380")
-@patch("main.get_ticker_info", return_value={"market_cap": 500_000.0, "currency": "KRW", "name": "Samsung Electronics"})
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
 @patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
 @patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
 @patch("main.load_dart_api_key", return_value="dummy-key")
@@ -322,16 +467,18 @@ def test_main_exits_cleanly_when_target_ebitda_unavailable(mock_run, capsys):
 @patch("main.export_to_excel")
 @patch("main.build_peer_from_ticker")
 @patch("main.screen_peers")
+@patch("main.rank_by_similarity", side_effect=_passthrough_rank)
+@patch("main.get_business_summary", return_value="some business summary")
 @patch("main.fetch_account_items", return_value=[])
 @patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
 @patch("main.get_corp_code", return_value="00126380")
-@patch("main.get_ticker_info", return_value={"market_cap": 500_000.0, "currency": "KRW", "name": "Samsung Electronics"})
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
 @patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
 @patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
 @patch("main.load_dart_api_key", return_value="dummy-key")
 def test_run_passes_target_industry_and_name_to_build_peer_calls(
     mock_key, mock_map, mock_sector, mock_ticker_info, mock_corp_code, mock_extract,
-    mock_fetch, mock_screen, mock_build_peer, mock_export,
+    mock_fetch, mock_business_summary, mock_rank, mock_screen, mock_build_peer, mock_export,
 ):
     """Fix 5: the target's industry (from get_sector_industry) should be
     passed through to every build_peer_from_ticker call, and the target's
@@ -346,6 +493,81 @@ def test_run_passes_target_industry_and_name_to_build_peer_calls(
     )
     exported_valuation = mock_export.call_args.args[0]
     assert exported_valuation.corp_name == "005930"
+
+
+@patch("main.get_business_summary")
+def test_gather_candidate_summaries_skips_candidates_without_summary(mock_summary, capsys):
+    mock_summary.side_effect = ["a summary", "", "another summary"]
+    candidates = [
+        {"ticker": "AAA", "market_cap": 1.0, "country": "US"},
+        {"ticker": "BBB", "market_cap": 2.0, "country": "US"},
+        {"ticker": "CCC", "market_cap": 3.0, "country": "US"},
+    ]
+
+    result = _gather_candidate_summaries(candidates)
+
+    assert [c["ticker"] for c in result] == ["AAA", "CCC"]
+    assert result[0]["summary"] == "a summary"
+    captured = capsys.readouterr()
+    assert "경고: BBB 사업설명 없음, 유사도 비교에서 제외" in captured.err
+
+
+@patch("main.export_to_excel")
+@patch("main.screen_peers")
+@patch("main.get_business_summary", return_value="")
+@patch("main.fetch_account_items", return_value=[])
+@patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
+@patch("main.get_corp_code", return_value="00126380")
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
+@patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
+@patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
+@patch("main.load_dart_api_key", return_value="dummy-key")
+def test_run_raises_value_error_when_target_business_summary_unavailable(
+    mock_key, mock_map, mock_sector, mock_ticker_info, mock_corp_code, mock_extract,
+    mock_fetch, mock_business_summary, mock_screen, mock_export,
+):
+    """Similarity ranking is meaningless without the target's own business
+    description, so run() must fail cleanly rather than screen a pool it
+    cannot rank."""
+    with pytest.raises(ValueError, match="목표기업의 사업설명을 가져올 수 없어"):
+        run(["--target", "005930", "--peer-count", "1", "--output", "out.xlsx"])
+
+    mock_screen.assert_not_called()
+    mock_export.assert_not_called()
+
+
+@patch("main.export_to_excel")
+@patch("main.build_peer_from_ticker")
+@patch("main.rank_by_similarity")
+@patch("main.screen_peers")
+@patch("main.get_business_summary")
+@patch("main.fetch_account_items", return_value=[])
+@patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
+@patch("main.get_corp_code", return_value="00126380")
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
+@patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
+@patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
+@patch("main.load_dart_api_key", return_value="dummy-key")
+def test_run_screens_by_sector_then_ranks_candidate_pool_by_similarity(
+    mock_key, mock_map, mock_sector, mock_ticker_info, mock_corp_code, mock_extract,
+    mock_fetch, mock_business_summary, mock_screen, mock_rank, mock_build_peer, mock_export,
+):
+    """Locks in the new wiring: screen_peers is called with the target's
+    *sector* (not industry) over a broad pool, and rank_by_similarity narrows
+    that pool down to --peer-count using the business summaries."""
+    mock_business_summary.side_effect = ["target summary", "candidate summary"]
+    mock_screen.return_value = [{"ticker": "AAPL", "market_cap": 3000.0, "country": "us"}]
+    ranked = [{"ticker": "AAPL", "market_cap": 3000.0, "country": "us", "summary": "candidate summary"}]
+    mock_rank.return_value = ranked
+    mock_build_peer.return_value = _sample_peer()
+
+    run(["--target", "005930", "--peer-count", "1", "--output", "out.xlsx"])
+
+    mock_screen.assert_called_once_with(
+        "Technology", count=60, exclude_ticker="005930.KS",
+        exclude_company="Samsung Electronics",
+    )
+    mock_rank.assert_called_once_with("target summary", ranked, count=1)
 
 
 @pytest.mark.parametrize(
@@ -370,3 +592,39 @@ def test_main_exits_with_code_1_on_known_exceptions(
     assert exc_info.value.code == 1
     captured = capsys.readouterr()
     assert f"오류: {message}" in captured.err
+
+
+@patch("main.export_to_excel")
+@patch("main.build_peer_from_ticker")
+@patch("main.screen_peers")
+@patch("main.rank_by_similarity", side_effect=_passthrough_rank)
+@patch("main.get_business_summary", return_value="some business summary")
+@patch("main.fetch_account_items", return_value=[])
+@patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
+@patch("main.get_corp_code", return_value="00126380")
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
+@patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
+@patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
+@patch("main.load_dart_api_key", return_value="dummy-key")
+def test_run_warns_on_stderr_when_peer_multiples_are_too_dispersed(
+    mock_key, mock_map, mock_sector, mock_ticker_info, mock_corp_code, mock_extract,
+    mock_fetch, mock_business_summary, mock_rank, mock_screen, mock_build_peer, mock_export, capsys,
+):
+    """The dispersion warning must reach someone who never opens the workbook."""
+    def _peer_with_multiple(ticker, multiple):
+        peer = _sample_peer(ticker)
+        peer.ev_ebitda = multiple
+        return peer
+
+    mock_screen.return_value = [
+        {"ticker": t, "market_cap": 100.0, "country": "us"}
+        for t in ("A", "B", "C", "D")
+    ]
+    mock_build_peer.side_effect = [
+        _peer_with_multiple("A", 10.0), _peer_with_multiple("B", 12.0),
+        _peer_with_multiple("C", 80.0), _peer_with_multiple("D", 130.0),
+    ]
+
+    run(["--target", "005930", "--peer-count", "4", "--output", "out.xlsx"])
+
+    assert "동종기업 배수 분산이 큽니다" in capsys.readouterr().err
