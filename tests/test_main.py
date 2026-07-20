@@ -757,3 +757,40 @@ def test_run_warns_that_a_profile_does_not_carve_out_a_division(
     ])
 
     assert "전사 EBITDA" in capsys.readouterr().err
+
+
+@patch("main.export_to_excel")
+@patch("main.build_peer_from_ticker")
+@patch("main.rank_by_financial_similarity")
+@patch("main.rank_by_similarity", side_effect=_passthrough_rank)
+@patch("main.screen_peers")
+@patch("main.get_business_summary", return_value="anything")
+@patch("main.fetch_account_items", return_value=[])
+@patch("main.extract_financials", return_value=SAMPLE_FINANCIALS)
+@patch("main.get_corp_code", return_value="00126380")
+@patch("main.get_ticker_info", return_value=SAMPLE_TARGET_INFO)
+@patch("main.get_sector_industry", return_value={"sector": "Technology", "industry": "Semiconductors"})
+@patch("main.fetch_corp_code_map", return_value={"005930": "00126380"})
+@patch("main.load_dart_api_key", return_value="dummy-key")
+def test_run_skips_the_financial_rerank_when_a_profile_overrides_the_business(
+    mock_key, mock_map, mock_sector, mock_ticker_info, mock_corp_code, mock_extract,
+    mock_fetch, mock_business_summary, mock_screen, mock_rank, mock_financial_rank,
+    mock_build_peer, mock_export,
+):
+    """The financial rerank assumes the target's own figures describe the
+    business being valued. A profile says they don't. Ranking Samsung's
+    blended conglomerate financials against pure memory makers threw out the
+    very peers the profile brought in — Micron and SK hynix — for Sony and
+    Hon Hai."""
+    mock_screen.return_value = [
+        {"ticker": t, "market_cap": 100.0, "country": "us"} for t in ("MU", "SONY")
+    ]
+    mock_build_peer.side_effect = lambda ticker, *a, **k: _sample_peer(ticker)
+
+    run([
+        "--target", "005930", "--peer-count", "2", "--output", "out.xlsx",
+        "--profile", "semiconductor memory",
+    ])
+
+    mock_financial_rank.assert_not_called()
+    assert [p.ticker for p in mock_export.call_args.args[1]] == ["MU", "SONY"]

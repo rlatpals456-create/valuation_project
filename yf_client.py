@@ -2,6 +2,8 @@ import functools
 
 import yfinance as yf
 
+from parallel import map_concurrently
+
 
 class YfDataError(Exception):
     pass
@@ -196,7 +198,9 @@ def screen_peers(
     Returns a list of dicts: {"ticker": str, "market_cap": float, "country": str}.
     May return fewer than `count` items if the screener has fewer matches.
     """
-    quotes = _interleave([_screen_region(sector, region, count) for region in regions])
+    quotes = _interleave(
+        map_concurrently(lambda region: _screen_region(sector, region, count), regions)
+    )
 
     peers = []
     # Seeded with the target's own company so its other listings — notably a

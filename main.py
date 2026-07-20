@@ -12,6 +12,7 @@ from yf_client import (
 )
 from peer_similarity import rank_by_similarity
 from peer_profile import rank_by_financial_similarity
+from parallel import map_concurrently
 from valuation import build_peer, value_target, Peer
 from excel_export import export_to_excel
 
@@ -93,17 +94,17 @@ def _gather_candidate_summaries(candidates: list[dict]) -> list[dict]:
     stderr warning naming the ticker — one undescribed candidate must never
     sink the whole run.
     """
-    with_summary = []
-    for candidate in candidates:
+    def fetch(candidate: dict) -> dict | None:
         summary = get_business_summary(candidate["ticker"])
         if not summary:
             print(
                 f"경고: {candidate['ticker']} 사업설명 없음, 유사도 비교에서 제외",
                 file=sys.stderr,
             )
-            continue
-        with_summary.append({**candidate, "summary": summary})
-    return with_summary
+            return None
+        return {**candidate, "summary": summary}
+
+    return [c for c in map_concurrently(fetch, candidates) if c is not None]
 
 
 def build_peer_from_ticker(
@@ -148,9 +149,10 @@ def run(argv: list[str]) -> str:
     if args.profile:
         target_summary = args.profile
         print(
-            f"참고: 지정한 사업 프로파일로 동종기업을 선별합니다. "
-            f"평가에는 여전히 전사 EBITDA를 사용하므로, 다른 사업부문도 "
-            f"선별된 동종기업의 배수로 평가됩니다",
+            f"참고: 지정한 사업 프로파일로 동종기업을 선별합니다 "
+            f"(재무 프로파일 재정렬은 건너뜁니다). 평가에는 여전히 전사 "
+            f"EBITDA를 사용하므로, 다른 사업부문도 선별된 동종기업의 "
+            f"배수로 평가됩니다",
             file=sys.stderr,
         )
     else:
@@ -178,11 +180,10 @@ def run(argv: list[str]) -> str:
             f"{len(peer_candidates)}개만 조회됨",
             file=sys.stderr,
         )
-    peers = []
-    for candidate in peer_candidates:
+    def build(candidate: dict) -> Peer | None:
         ticker = candidate["ticker"]
         try:
-            peer = build_peer_from_ticker(
+            return build_peer_from_ticker(
                 ticker, candidate["country"], api_key, corp_code_map,
                 industry=sector_industry["industry"],
             )
@@ -191,10 +192,18 @@ def run(argv: list[str]) -> str:
                 f"경고: {ticker} 동종기업 데이터 조회 실패, 건너뜀: {exc}",
                 file=sys.stderr,
             )
-            continue
-        peers.append(peer)
+            return None
 
-    peers = rank_by_financial_similarity(target_peer, peers, count=args.peer_count)
+    peers = [p for p in map_concurrently(build, peer_candidates) if p is not None]
+
+    if args.profile:
+        # The financial rerank assumes the target's own figures describe the
+        # business being valued, which is exactly what a profile denies. Left
+        # on, Samsung's blended conglomerate financials rank Sony and Hon Hai
+        # above the memory makers the profile was supplied to reach.
+        peers = peers[:args.peer_count]
+    else:
+        peers = rank_by_financial_similarity(target_peer, peers, count=args.peer_count)
 
     valuation = value_target(
         corp_name=args.target,
